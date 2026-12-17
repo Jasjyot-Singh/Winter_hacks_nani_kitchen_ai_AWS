@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "Nani's Kitchen AI",
+    "slug": "nanis-kitchen-ai",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#FFFBF5"
+    },
+    "android": {
+      "package": "com.naniskitchen.ai"
+    },
+    "plugins": [
+      "expo-asset"
+    ]
+  }
+}
