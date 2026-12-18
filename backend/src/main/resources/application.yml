@@ -1,0 +1,23 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: nanis-kitchen-backend
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 1024MB
+      max-request-size: 1024MB
+
+# Nani pendant hardware (camera + mic).
+#  transport: auto | usb | wifi   (auto = laptop hub if online, else Wi-Fi devices)
+#  Wi-Fi devices authenticate with env var NANI_DEVICE_KEY (never put the key in this file).
+nani:
+  hardware:
+    transport: auto
+    hub-url: http://127.0.0.1:8095
+    autostart-hub: true
+    hub-simulate: false

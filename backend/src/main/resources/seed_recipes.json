@@ -1,0 +1,342 @@
+[
+ {
+  "recipeId": "rec_gajar_01",
+  "title": "Gajar Ka Halwa",
+  "cuisine": "North Indian / Punjabi",
+  "description": "Slow-cooked winter carrot pudding finished with khoya, ghee and nuts.",
+  "prepTimeMinutes": 25,
+  "cookTimeMinutes": 60,
+  "servings": 6,
+  "verificationStatus": "SAVED",
+  "isWinterSpecial": true,
+  "festivals": [
+   "Lohri",
+   "New Year"
+  ],
+  "naniTips": [
+   "Use red winter (Delhi) carrots - they are sweeter and give the deepest colour.",
+   "Never rush the milk reduction; low flame is what makes the halwa rich.",
+   "Add khoya only after the sugar is mixed in, otherwise it turns grainy."
+  ],
+  "ingredients": [
+   {
+    "name": "Red carrots, grated",
+    "originalExpression": "1 kg",
+    "estimatedQuantity": 1,
+    "unit": "kg",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Full cream milk",
+    "originalExpression": "1 l",
+    "estimatedQuantity": 1,
+    "unit": "l",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Desi ghee",
+    "originalExpression": "4 tbsp",
+    "estimatedQuantity": 4,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Sugar",
+    "originalExpression": "about 3/4 cup",
+    "estimatedQuantity": 200,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Khoya (mawa), crumbled",
+    "originalExpression": "150 g",
+    "estimatedQuantity": 150,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Green cardamom powder",
+    "originalExpression": "1 tsp",
+    "estimatedQuantity": 1,
+    "unit": "tsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Cashews & almonds, chopped",
+    "originalExpression": "a fistful",
+    "estimatedQuantity": 50,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Raisins",
+    "originalExpression": "2 tbsp",
+    "estimatedQuantity": 2,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   }
+  ],
+  "timeline": [
+   {
+    "stepNumber": 1,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Wash, peel and grate the carrots on the thick side of the grater. Do not squeeze out the juice.",
+    "visualCue": "Pile of bright red shreds"
+   },
+   {
+    "stepNumber": 2,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Heat 2 tbsp ghee in a heavy kadhai. Add the carrots and sauté on medium flame for 8-10 minutes until the raw smell goes and the carrots soften.",
+    "visualCue": "Carrots shrink and turn glossy"
+   },
+   {
+    "stepNumber": 3,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Pour in the milk, bring to a boil, then lower the flame. Cook uncovered for 35-40 minutes, stirring every 3-4 minutes, until almost all the milk is absorbed.",
+    "visualCue": "Mixture thickens and sticks lightly to the spoon"
+   },
+   {
+    "stepNumber": 4,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Add the sugar. It will loosen the halwa again - keep cooking on medium flame for 8-10 minutes until the water dries up.",
+    "visualCue": "Halwa turns deep red and shiny"
+   },
+   {
+    "stepNumber": 5,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Stir in the khoya and the remaining ghee. Cook 5 minutes more until the ghee starts to separate at the edges.",
+    "visualCue": "Ghee shimmers on the sides"
+   },
+   {
+    "stepNumber": 6,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Add cardamom powder, nuts and raisins. Mix well, rest for 5 minutes, and serve hot, topped with extra nuts.",
+    "visualCue": "Rich, glossy, ready to serve"
+   }
+  ]
+ },
+ {
+  "recipeId": "rec_saag_02",
+  "title": "Sarson Ka Saag & Makki Roti",
+  "cuisine": "Punjabi",
+  "description": "The classic Punjabi winter meal: slow-cooked mustard greens with white butter and crisp cornmeal rotis.",
+  "prepTimeMinutes": 40,
+  "cookTimeMinutes": 90,
+  "servings": 6,
+  "verificationStatus": "SAVED",
+  "isWinterSpecial": true,
+  "festivals": [
+   "Lohri",
+   "Winter Special"
+  ],
+  "naniTips": [
+   "Cook the greens low and slow - at least an hour - then mash with a wooden madhani for the real texture.",
+   "Knead makki dough with hot water and a little wheat flour so the rotis do not crack.",
+   "Serve with a big dollop of white butter and jaggery."
+  ],
+  "ingredients": [
+   {
+    "name": "Sarson (mustard greens), chopped",
+    "originalExpression": "750 g",
+    "estimatedQuantity": 750,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Bathua or spinach, chopped",
+    "originalExpression": "250 g",
+    "estimatedQuantity": 250,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Onion, chopped",
+    "originalExpression": "2 pcs",
+    "estimatedQuantity": 2,
+    "unit": "pcs",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Ginger, chopped",
+    "originalExpression": "2 tbsp",
+    "estimatedQuantity": 2,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Garlic cloves",
+    "originalExpression": "8 pcs",
+    "estimatedQuantity": 8,
+    "unit": "pcs",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Green chillies",
+    "originalExpression": "3 pcs",
+    "estimatedQuantity": 3,
+    "unit": "pcs",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Makki ka atta (cornmeal)",
+    "originalExpression": "1 cup",
+    "estimatedQuantity": 1,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Whole wheat flour",
+    "originalExpression": "3 tbsp",
+    "estimatedQuantity": 3,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Desi ghee / white butter",
+    "originalExpression": "4 tbsp",
+    "estimatedQuantity": 4,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Salt",
+    "originalExpression": "to taste",
+    "estimatedQuantity": 1,
+    "unit": "tsp",
+    "needsUserConfirmation": false
+   }
+  ],
+  "timeline": [
+   {
+    "stepNumber": 1,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Wash the greens thoroughly 3-4 times to remove all grit, then chop roughly with the stems.",
+    "visualCue": "Mountain of dark green leaves"
+   },
+   {
+    "stepNumber": 2,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Pressure cook the sarson and bathua with ginger, garlic, chillies, 1 onion, salt and 1/2 cup water for 8-10 whistles, until completely soft.",
+    "visualCue": "Greens turn dark olive and collapse"
+   },
+   {
+    "stepNumber": 3,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Add 1 tbsp makki atta to the cooked greens and mash with a madhani or hand blender until coarse - not a smooth puree.",
+    "visualCue": "Thick, slightly chunky texture"
+   },
+   {
+    "stepNumber": 4,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Simmer the saag on low flame for 20-25 minutes, stirring often. Finish with a tempering of ghee, chopped onion, garlic and a pinch of red chilli.",
+    "visualCue": "Ghee floats on top"
+   },
+   {
+    "stepNumber": 5,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "For the rotis, knead makki atta, wheat flour and salt with hot water into a soft dough. Pat into rounds between greased palms.",
+    "visualCue": "Smooth, crack-free dough"
+   },
+   {
+    "stepNumber": 6,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Cook each roti on a hot tawa 2-3 minutes per side, brushing with ghee, until golden spots appear. Serve hot with saag, white butter and jaggery.",
+    "visualCue": "Golden roti with butter melting on top"
+   }
+  ]
+ },
+ {
+  "recipeId": "rec_tilgud_03",
+  "title": "Til-Gud Laddoo",
+  "cuisine": "Maharashtrian / Punjabi",
+  "description": "Traditional Makar Sankranti sesame and jaggery laddoos that keep the body warm.",
+  "prepTimeMinutes": 10,
+  "cookTimeMinutes": 20,
+  "servings": 12,
+  "verificationStatus": "SAVED",
+  "isWinterSpecial": true,
+  "festivals": [
+   "Makar Sankranti",
+   "Lohri"
+  ],
+  "naniTips": [
+   "Roast the til only until it pops and turns light golden - dark til turns bitter.",
+   "Shape the laddoos while the mixture is still warm; wet your palms with a little ghee.",
+   "Use a pinch of dry ginger powder for extra winter warmth."
+  ],
+  "ingredients": [
+   {
+    "name": "White sesame seeds (til)",
+    "originalExpression": "1 katori",
+    "estimatedQuantity": 200,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Jaggery (gud), grated",
+    "originalExpression": "1 katori",
+    "estimatedQuantity": 200,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Roasted peanuts, crushed",
+    "originalExpression": "50 g",
+    "estimatedQuantity": 50,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Desi ghee",
+    "originalExpression": "1 tbsp",
+    "estimatedQuantity": 1,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Cardamom powder",
+    "originalExpression": "0.5 tsp",
+    "estimatedQuantity": 0.5,
+    "unit": "tsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Dry coconut, grated",
+    "originalExpression": "2 tbsp",
+    "estimatedQuantity": 2,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   }
+  ],
+  "timeline": [
+   {
+    "stepNumber": 1,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Dry roast the sesame seeds on low flame for 3-4 minutes, stirring constantly, until they crackle and turn light golden. Cool slightly.",
+    "visualCue": "Seeds pop and smell nutty"
+   },
+   {
+    "stepNumber": 2,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Lightly roast the peanuts, remove skins and crush coarsely.",
+    "visualCue": "Crushed peanut pieces"
+   },
+   {
+    "stepNumber": 3,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Melt the jaggery with 1 tbsp water on low flame until it bubbles into a thick syrup. A drop in cold water should form a soft ball.",

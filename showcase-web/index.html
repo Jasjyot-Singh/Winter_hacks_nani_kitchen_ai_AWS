@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nani's Kitchen AI - cook with love, share with the world</title>
+<meta name="description" content="Nani's Kitchen AI: a wearable camera pendant, automatic reel editing, chat-to-edit, a trend-aware menu assistant and simple menu management - in Hindi, English, Hinglish and Punjabi.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23EA580C'/%3E%3Cpath d='M16 34h32a16 12 0 0 1-32 0z' fill='%23FFF7ED'/%3E%3Cpath d='M26 26c-3-4 3-6 0-10M34 26c-3-4 3-6 0-10' stroke='%23FFF7ED' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<canvas id="snow" aria-hidden="true"></canvas>
+
+<!-- shared food art, reused by the raw clips and the reel -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="art-carrot" viewBox="0 0 160 120">
+    <path d="M18 62 q62 -24 112 -6 q-58 24 -112 6z" fill="#F97316"/>
+    <path d="M38 58 l4 7 M58 54 l4 7 M78 52 l4 7 M98 52 l3 7" stroke="#C2410C" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M128 57 l20 -16 M128 57 l24 -3 M128 57 l18 11" stroke="#22C55E" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M30 84 q50 -14 92 -4 q-48 16 -92 4z" fill="#EA580C"/>
+    <g stroke="#FB923C" stroke-width="3.2" stroke-linecap="round"><path d="M36 104 l9 -3 M50 108 l9 2 M64 102 l8 4 M78 107 l9 -2 M92 103 l8 3 M106 108 l8 -3 M58 113 l9 0 M84 113 l9 1"/></g>
+  </symbol>
+  <symbol id="art-pot" viewBox="0 0 160 120">
+    <path d="M30 46 h100 v44 a12 12 0 0 1 -12 12 h-76 a12 12 0 0 1 -12 -12z" fill="#CBD5E1"/>
+    <path d="M30 60 h100" stroke="#94A3B8" stroke-width="2"/>
+    <ellipse cx="80" cy="46" rx="50" ry="10" fill="#E2E8F0"/>
+    <ellipse cx="80" cy="46" rx="44" ry="7" fill="#FED7AA"/>
+    <ellipse cx="66" cy="45" rx="9" ry="2.6" fill="#FB923C"/><ellipse cx="92" cy="47" rx="7" ry="2.2" fill="#FB923C"/>
+    <circle cx="74" cy="44" r="2.6" fill="#fff"/><circle cx="100" cy="44" r="2" fill="#fff"/><circle cx="58" cy="47" r="1.8" fill="#fff"/>
+    <path d="M18 50 h12 M130 50 h12" stroke="#64748B" stroke-width="6" stroke-linecap="round"/>
+    <path d="M62 30 c-6 -8 6 -12 0 -22 M80 28 c-6 -8 6 -12 0 -22 M98 30 c-6 -8 6 -12 0 -22" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" opacity=".8"/>
+  </symbol>
+  <symbol id="art-ghee" viewBox="0 0 160 120">
+    <path d="M26 70 h108 a54 28 0 0 1 -108 0z" fill="#2B2B2B"/>
+    <ellipse cx="80" cy="70" rx="54" ry="10" fill="#EA580C"/>
+    <ellipse cx="64" cy="68" rx="10" ry="3" fill="#FDBA74"/><ellipse cx="96" cy="71" rx="8" ry="2.4" fill="#FDBA74"/>
+    <path d="M136 14 L 104 44" stroke="#B45309" stroke-width="6" stroke-linecap="round"/>
+    <ellipse cx="100" cy="48" rx="13" ry="7" fill="#D1D5DB" transform="rotate(-28 100 48)"/>
+    <circle cx="92" cy="57" r="3" fill="#FCD34D"/><circle cx="90" cy="64" r="2.4" fill="#FCD34D"/>
+    <path d="M20 70 h-8 M140 70 h8" stroke="#2B2B2B" stroke-width="6" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="art-bowl" viewBox="0 0 120 120">
+    <ellipse cx="60" cy="96" rx="46" ry="10" fill="#000" opacity=".3"/>
+    <path d="M14 58 h92 a46 36 0 0 1 -92 0z" fill="#F8FAFC"/>
+    <path d="M18 70 h84" stroke="#EA580C" stroke-width="3" opacity=".7"/>
+    <ellipse cx="60" cy="58" rx="46" ry="12" fill="#EA580C"/>
+    <ellipse cx="48" cy="55" rx="8" ry="3" fill="#FDBA74"/><ellipse cx="70" cy="58" rx="6" ry="2.4" fill="#FDBA74"/>
+    <circle cx="56" cy="52" r="3" fill="#86EFAC"/><circle cx="68" cy="53" r="2.4" fill="#FDE68A"/><circle cx="44" cy="59" r="2.4" fill="#86EFAC"/><circle cx="76" cy="57" r="2.2" fill="#FEF3C7"/>
+    <path d="M46 40 c -5 -7 5 -10 0 -18 M60 38 c -5 -7 5 -10 0 -20 M74 40 c -5 -7 5 -10 0 -18" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" opacity=".85"/>
+  </symbol>
+  <symbol id="art-wait" viewBox="0 0 160 120">
+    <rect x="0" y="80" width="160" height="40" fill="#5A2C14"/>
+    <path d="M50 80 h60 v-26 a10 10 0 0 0 -10 -10 h-40 a10 10 0 0 0 -10 10z" fill="#94A3B8"/>
+    <ellipse cx="80" cy="44" rx="30" ry="6" fill="#CBD5E1"/>
+  </symbol>
+</svg>
+
+<!-- ===================== TOP BAR ===================== -->
+<header class="topbar" id="topbar">
+  <a class="brand" href="#top" aria-label="Nani's Kitchen AI home">
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+      <circle cx="32" cy="32" r="30" fill="#EA580C"/>
+      <path d="M14 33h36a18 13 0 0 1-36 0z" fill="#FFF7ED"/>
+      <rect x="10" y="30" width="44" height="5" rx="2.5" fill="#FBBF24"/>
+      <path d="M25 25c-3-4 3-6 0-10M33 25c-3-4 3-6 0-10M41 25c-3-4 3-6 0-10" stroke="#FFF7ED" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+      <text x="47" y="18" font-size="12" fill="#fff">❄</text>
+    </svg>
+    <span>Nani's Kitchen <b>AI</b></span>
+  </a>
+  <button class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button>
+  <ul class="nav" id="nav">
+    <li><a href="#story">Story</a></li>
+    <li><a href="#features">Features</a></li>
+    <li><a href="#pendant">Pendant</a></li>
+    <li><a href="#how">How it works</a></li>
+    <li><a href="#download">Download</a></li>
+  </ul>
+  <a class="btn btn-primary btn-sm" href="#download">Get the app</a>
+</header>
+
+<main id="top">
+<!-- ===================== HERO ===================== -->
+<section class="hero">
+  <div class="reveal visible">
+    <span class="eyebrow">❄ Winter in Nani's kitchen</span>
+    <h1>Nani cooks with love.<br><span class="accent">The AI shares it with the world.</span></h1>
+    <p class="lead">She wears a tiny camera pendant and cooks. The AI turns the raw clips into a catchy Instagram reel, re-edits it when she asks, and helps plan the menu around what people want this season.</p>
+    <div class="ctas">
+      <a class="btn btn-primary" href="#download">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6M5 21h14"/></svg>
+        Download for Android
+      </a>
+      <a class="btn btn-ghost" href="#features">Explore features ↓</a>
+    </div>
+    <div class="chips">
+      <span class="chip">📿 Wearable pendant</span><span class="chip">🎬 Auto-edited reels</span>
+      <span class="chip">💬 Chat-to-edit</span><span class="chip">📈 Menu &amp; trends</span>
+    </div>
+  </div>
+
+  <div class="scene-wrap reveal visible">
+    <div class="scene-glow"></div>
+    <div class="scene" id="scene">
+      <svg viewBox="0 0 800 560" role="img" aria-label="Nani smiling as she stirs halwa in her kitchen, a fire crackling in the fireplace and snow falling outside the window">
+        <defs>
+          <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#A3532B"/><stop offset="1" stop-color="#6A2C12"/></linearGradient>
+          <radialGradient id="firelight" cx="0.15" cy="0.8" r="0.65"><stop offset="0" stop-color="#FFB15C" stop-opacity=".42"/><stop offset="1" stop-color="#FFB15C" stop-opacity="0"/></radialGradient>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16203A"/><stop offset="1" stop-color="#34457A"/></linearGradient>
+          <radialGradient id="flameglow" cx=".5" cy=".7" r=".6"><stop offset="0" stop-color="#FFD27A" stop-opacity=".95"/><stop offset=".5" stop-color="#FF7A1A" stop-opacity=".45"/><stop offset="1" stop-color="#FF7A1A" stop-opacity="0"/></radialGradient>
+          <linearGradient id="saree" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#F97316"/><stop offset="1" stop-color="#C2410C"/></linearGradient>
+          <linearGradient id="shawl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9F1239"/><stop offset="1" stop-color="#6B0F25"/></linearGradient>
+          <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5A2C14"/><stop offset="1" stop-color="#3A1A0B"/></linearGradient>
+          <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8E4B22"/><stop offset="1" stop-color="#6E3517"/></linearGradient>
+          <linearGradient id="steel" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8B939E"/><stop offset=".35" stop-color="#F3F4F6"/><stop offset=".7" stop-color="#A1A9B4"/><stop offset="1" stop-color="#6B7280"/></linearGradient>
+          <linearGradient id="lampcone" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFE7B0" stop-opacity=".55"/><stop offset="1" stop-color="#FFE7B0" stop-opacity="0"/></linearGradient>
+          <radialGradient id="vignette" cx=".5" cy=".45" r=".75"><stop offset=".6" stop-color="#1A0802" stop-opacity="0"/><stop offset="1" stop-color="#1A0802" stop-opacity=".45"/></radialGradient>
+          <pattern id="tiles" width="30" height="30" patternUnits="userSpaceOnUse">
+            <rect width="30" height="30" fill="#F4DFC0"/>
+            <path d="M0 0H30M0 0V30" stroke="#DDBF93" stroke-width="2"/>
+            <path d="M15 9 l6 6 l-6 6 l-6 -6z" fill="#E59A52" opacity=".55"/>
+          </pattern>
+          <clipPath id="winclip"><rect x="612" y="78" width="160" height="168" rx="6"/></clipPath>
+        </defs>
+
+        <!-- wall + fire light -->
+        <rect width="800" height="560" fill="url(#wall)"/>
+
+        <!-- ===== fireplace (left) ===== -->
+        <rect x="46" y="0" width="146" height="240" fill="#8E4322"/>
+        <g stroke="#6F3218" stroke-width="2" opacity=".55">
+          <path d="M46 40h146M46 80h146M46 120h146M46 160h146M46 200h146"/>
+          <path d="M96 0v40M150 0v40M72 40v40M124 40v40M176 40v40M96 80v40M150 80v40M72 120v40M124 120v40M176 120v40M96 160v40M150 160v40M72 200v40M124 200v40M176 200v40"/>
+        </g>
+        <rect x="32" y="254" width="174" height="230" fill="#9C4A25"/>
+        <g stroke="#7A3518" stroke-width="2" opacity=".7">
+          <path d="M32 294h174M32 334h174M32 374h174M32 414h174M32 454h174"/>
+          <path d="M80 254v40M140 254v40M190 254v40M56 294v40M110 294v40M168 294v40M48 334v40M190 334v40M48 374v40M192 374v40M48 414v40M192 414v40M48 454v30M192 454v30"/>
+        </g>
+        <rect x="24" y="238" width="190" height="16" rx="5" fill="#5A2410"/>
+        <rect x="24" y="252" width="190" height="4" fill="#000" opacity=".2"/>
+        <path d="M60 484 V 360 a 59 54 0 0 1 118 0 V 484 Z" fill="#1A0B05"/>
+        <g transform="translate(-47 22)">
+          <ellipse class="fire-glow" cx="166" cy="430" rx="80" ry="64" fill="url(#flameglow)"/>
+          <rect x="116" y="440" width="102" height="16" rx="8" fill="#6B3410" transform="rotate(-8 167 449)"/>
+          <rect x="116" y="442" width="102" height="16" rx="8" fill="#7C3F17" transform="rotate(9 167 451)"/>
+          <circle cx="120" cy="455" r="6.5" fill="#C2773F"/><circle cx="214" cy="455" r="6.5" fill="#C2773F"/>
+          <path class="flame" d="M126 446 C 112 410 136 392 140 360 C 152 384 164 380 160 346 C 186 372 214 392 206 446 Z" fill="#FF7A1A"/>
+          <path class="flame f2" d="M138 446 C 130 420 148 404 152 382 C 160 398 172 396 170 372 C 188 394 200 414 194 446 Z" fill="#FBBF24"/>
+          <path class="flame f3" d="M152 446 C 148 430 160 418 164 404 C 170 416 178 418 178 404 C 188 420 190 432 184 446 Z" fill="#FFF1B8"/>
+          <circle class="ember-spark" cx="160" cy="360" r="2.4" fill="#FFD27A"/>
+          <circle class="ember-spark s2" cx="176" cy="350" r="2" fill="#FFB15C"/>
+          <circle class="ember-spark s3" cx="150" cy="364" r="1.8" fill="#FFE8A3"/>
+        </g>
+        <rect x="20" y="480" width="198" height="10" rx="3" fill="#6B3A22"/>
+        <!-- mantel: photo, diya, chai -->
+        <rect x="60" y="194" width="38" height="44" rx="3" fill="#E9D5B5"/><rect x="64" y="198" width="30" height="36" fill="#F4A261"/>
+        <circle cx="79" cy="211" r="6" fill="#7C2D12"/><path d="M68 234 q11 -16 22 0z" fill="#7C2D12"/>
+        <path d="M114 236 q12 10 24 0z" fill="#C2410C"/>
+        <path class="flame" d="M126 233 c-3 -6 0 -11 0 -14 c 2 5 5 8 0 14z" fill="#FBBF24"/>
+        <rect x="160" y="218" width="22" height="20" rx="3" fill="#FFF7ED"/><path d="M182 223 a6 6 0 0 1 0 11" stroke="#FFF7ED" stroke-width="3.4" fill="none"/>
+        <path class="cup-steam" d="M166 214 c -5 -7 5 -10 0 -17" stroke="#FFF7ED" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+        <path class="cup-steam" d="M176 214 c -5 -7 5 -10 0 -17" stroke="#FFF7ED" stroke-width="2.2" fill="none" stroke-linecap="round" style="animation-delay:-1.2s"/>
+        <!-- marigold garland -->
+        <path d="M28 256 Q 72 286 119 264 T 210 256" stroke="#4D7C0F" stroke-width="2" fill="none"/>
+        <g fill="#F59E0B"><circle cx="34" cy="261" r="5.5"/><circle cx="78" cy="276" r="5.5"/><circle cx="119" cy="264" r="5.5"/><circle cx="162" cy="268" r="5.5"/><circle cx="204" cy="259" r="5.5"/></g>
+        <g fill="#EA580C"><circle cx="56" cy="271" r="5"/><circle cx="99" cy="273" r="5"/><circle cx="140" cy="262" r="5"/><circle cx="184" cy="266" r="5"/></g>
+
+        <!-- string lights -->
+        <path d="M0 30 Q 115 70 230 28" stroke="#3B2418" stroke-width="2" fill="none"/>
+        <path d="M560 30 Q 680 58 800 26" stroke="#3B2418" stroke-width="2" fill="none"/>
+        <g>
+          <circle class="twinkle" cx="23" cy="40" r="5" fill="#FBBF24"/><circle class="twinkle" cx="69" cy="50" r="5" fill="#FFF7D6"/>
+          <circle class="twinkle" cx="115" cy="53" r="5" fill="#FB923C"/><circle class="twinkle" cx="161" cy="49" r="5" fill="#FBBF24"/>
+          <circle class="twinkle" cx="207" cy="39" r="5" fill="#FFF7D6"/>
+          <circle class="twinkle" cx="584" cy="38" r="5" fill="#FB923C"/><circle class="twinkle" cx="632" cy="45" r="5" fill="#FBBF24"/>
+          <circle class="twinkle" cx="680" cy="46" r="5" fill="#FFF7D6"/><circle class="twinkle" cx="728" cy="43" r="5" fill="#FB923C"/>
+          <circle class="twinkle" cx="776" cy="35" r="5" fill="#FBBF24"/>
+        </g>
+
+        <!-- ===== kitchen wall ===== -->
+        <rect x="228" y="258" width="572" height="6" fill="#C9A27A"/>
+        <rect x="228" y="264" width="572" height="118" fill="url(#tiles)"/>
+        <!-- upper cabinet -->
+        <rect x="238" y="48" width="164" height="102" rx="6" fill="url(#wood)"/>
+        <rect x="246" y="56" width="72" height="86" rx="4" fill="none" stroke="#5A2C14" stroke-width="2.5"/>
+        <rect x="322" y="56" width="72" height="86" rx="4" fill="none" stroke="#5A2C14" stroke-width="2.5"/>
+        <circle cx="312" cy="100" r="3" fill="#FBBF24"/><circle cx="328" cy="100" r="3" fill="#FBBF24"/>
+        <rect x="238" y="150" width="164" height="5" fill="#000" opacity=".18"/>
+        <!-- spice shelf with jars -->
+        <g>
+          <rect x="246" y="170" width="22" height="30" rx="4" fill="#FFF7ED" opacity=".55"/><rect x="248" y="180" width="18" height="18" rx="3" fill="#EAB308"/><rect x="245" y="165" width="24" height="7" rx="2" fill="#7C3F17"/>
+          <rect x="276" y="174" width="22" height="26" rx="4" fill="#FFF7ED" opacity=".55"/><rect x="278" y="182" width="18" height="16" rx="3" fill="#DC2626"/><rect x="275" y="169" width="24" height="7" rx="2" fill="#7C3F17"/>
+          <rect x="306" y="168" width="22" height="32" rx="4" fill="#FFF7ED" opacity=".55"/><rect x="308" y="178" width="18" height="20" rx="3" fill="#65A30D"/><rect x="305" y="163" width="24" height="7" rx="2" fill="#7C3F17"/>
+          <rect x="336" y="176" width="22" height="24" rx="4" fill="#FFF7ED" opacity=".55"/><rect x="338" y="184" width="18" height="14" rx="3" fill="#F59E0B"/><rect x="335" y="171" width="24" height="7" rx="2" fill="#7C3F17"/>
+          <rect x="366" y="170" width="24" height="30" rx="5" fill="#B45309"/><rect x="366" y="176" width="24" height="4" fill="#FBBF24"/>
+          <rect x="236" y="200" width="168" height="8" rx="2" fill="#5A2C14"/>
+        </g>
+        <!-- utensil rail -->
+        <path d="M250 228h148" stroke="#B45309" stroke-width="4" stroke-linecap="round"/>
+        <g class="sway" style="transform-origin:268px 228px"><path d="M268 228v30" stroke="#9CA3AF" stroke-width="3"/><path d="M259 258 a9 8 0 0 0 18 0z" fill="#9CA3AF"/></g>
+        <g class="sway" style="transform-origin:298px 228px;animation-delay:-1.3s"><path d="M298 228v28" stroke="#9CA3AF" stroke-width="3"/><rect x="291" y="255" width="14" height="16" rx="3" fill="#9CA3AF"/></g>
+        <g class="sway" style="transform-origin:338px 228px;animation-delay:-2.2s"><path d="M338 228v22" stroke="#7C3F17" stroke-width="4"/><circle cx="338" cy="266" r="16" fill="#C2652D" stroke="#9A4A1E" stroke-width="3"/><circle cx="333" cy="261" r="5" fill="#E8955A" opacity=".7"/></g>
+        <g class="sway" style="transform-origin:378px 228px;animation-delay:-.6s"><path d="M378 228v22" stroke="#9CA3AF" stroke-width="3"/><circle cx="378" cy="260" r="10" fill="none" stroke="#9CA3AF" stroke-width="3"/><path d="M370 260h16M378 252v16" stroke="#9CA3AF" stroke-width="1.2"/></g>
+        <!-- wall clock -->
+        <circle cx="440" cy="118" r="21" fill="#FFF7ED" stroke="#7C3F17" stroke-width="4"/>
+        <g fill="#7C3F17"><circle cx="440" cy="102" r="1.6"/><circle cx="456" cy="118" r="1.6"/><circle cx="440" cy="134" r="1.6"/><circle cx="424" cy="118" r="1.6"/></g>
+        <path class="hand-h" d="M440 118 V 108" stroke="#3B2418" stroke-width="3" stroke-linecap="round"/>
+        <path class="hand-m" d="M440 118 V 102" stroke="#3B2418" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="440" cy="118" r="2.4" fill="#EA580C"/>
+        <!-- dried red chilli string -->
+        <g class="sway" style="transform-origin:572px 70px;animation-duration:5s">
+          <path d="M572 70 V 168" stroke="#A16207" stroke-width="1.6"/>
+          <g fill="#DC2626"><path d="M572 84 q10 4 4 18 q-8 -6 -4 -18z"/><path d="M572 100 q-10 4 -4 18 q8 -6 4 -18z"/><path d="M572 116 q10 4 4 18 q-8 -6 -4 -18z"/><path d="M572 132 q-10 4 -4 18 q8 -6 4 -18z"/><path d="M572 148 q10 4 4 18 q-8 -6 -4 -18z"/></g>
+          <g fill="#15803D"><circle cx="573" cy="84" r="2"/><circle cx="571" cy="100" r="2"/><circle cx="573" cy="116" r="2"/><circle cx="571" cy="132" r="2"/><circle cx="573" cy="148" r="2"/></g>
+        </g>
+
+        <!-- ===== window with snowfall ===== -->
+        <rect x="600" y="66" width="184" height="192" rx="10" fill="#F5E6D0"/>
+        <rect x="612" y="78" width="160" height="168" rx="6" fill="url(#sky)"/>
+        <g clip-path="url(#winclip)">
+          <g transform="translate(8 -6)">
+            <circle cx="722" cy="114" r="16" fill="#FFF7D6"/><circle cx="716" cy="110" r="16" fill="#2A3966" opacity=".25"/>
+            <g fill="#fff" opacity=".8"><circle cx="630" cy="104" r="1.4"/><circle cx="668" cy="96" r="1.2"/><circle cx="690" cy="130" r="1.1"/><circle cx="745" cy="150" r="1.3"/></g>
+            <path d="M604 226 Q 640 204 676 222 T 756 214 V 256 H 604 Z" fill="#EEF4FF"/>
+            <path d="M604 240 Q 650 226 700 238 T 756 232 V 256 H 604 Z" fill="#DCE7FA"/>
+            <path d="M640 222 l12 -34 l12 34 z" fill="#1F3A2E"/><path d="M644 206 l8 -22 l8 22 z" fill="#2E5A44"/>
+            <path d="M716 220 l10 -28 l10 28 z" fill="#1F3A2E"/>
+            <path d="M641 190 l11 -6 l11 6 z M718 198 l8 -5 l8 5 z" fill="#fff"/>
+            <rect x="688" y="208" width="18" height="14" fill="#7C2D12"/><path d="M684 210 l13 -12 l13 12z" fill="#EEF4FF"/><rect x="694" y="213" width="6" height="6" fill="#FBBF24" class="twinkle"/>
+            <g class="win-snow" fill="#fff">
+              <circle cx="616" cy="70" r="2.2" style="animation-duration:5.5s;animation-delay:-1s"/>
+              <circle cx="636" cy="60" r="1.6" style="animation-duration:7s;animation-delay:-3s"/>
+              <circle cx="656" cy="66" r="2.6" style="animation-duration:6s;animation-delay:-4.5s"/>
+              <circle cx="676" cy="58" r="1.8" style="animation-duration:8s;animation-delay:-2s"/>
+              <circle cx="696" cy="72" r="2.4" style="animation-duration:5s;animation-delay:-0.5s"/>
+              <circle cx="716" cy="64" r="1.5" style="animation-duration:7.5s;animation-delay:-5s"/>
+              <circle cx="736" cy="70" r="2.2" style="animation-duration:6.5s;animation-delay:-2.7s"/>
+              <circle cx="750" cy="60" r="1.7" style="animation-duration:5.8s;animation-delay:-3.6s"/>
+              <circle cx="626" cy="62" r="1.3" style="animation-duration:9s;animation-delay:-6s"/>
+              <circle cx="706" cy="58" r="2" style="animation-duration:6.2s;animation-delay:-1.8s"/>
+            </g>
+          </g>
+        </g>
+        <!-- frost in the corners -->
+        <g fill="#fff" opacity=".45">
+          <path d="M612 84 Q612 78 618 78 H648 Q 626 86 612 112 Z"/><path d="M772 84 Q772 78 766 78 H736 Q758 86 772 112 Z"/>
+          <path d="M612 240 Q612 246 618 246 H656 Q 628 238 612 212 Z"/><path d="M772 240 Q772 246 766 246 H728 Q 756 238 772 212 Z"/>
+        </g>
+        <rect x="689" y="78" width="6" height="168" fill="#F5E6D0"/><rect x="612" y="159" width="160" height="6" fill="#F5E6D0"/>
+        <path d="M592 246 h200 a7 7 0 0 1 0 12 h-200 a7 7 0 0 1 0 -12z" fill="#E9D5B5"/>
+        <!-- tulsi pot + lota on the sill -->
+        <rect x="622" y="230" width="22" height="16" rx="3" fill="#B45309"/><rect x="620" y="228" width="26" height="5" rx="2" fill="#92400E"/>
+        <g fill="#16A34A"><ellipse cx="628" cy="220" rx="5" ry="9" transform="rotate(-25 628 220)"/><ellipse cx="639" cy="218" rx="5" ry="10" transform="rotate(20 639 218)"/><ellipse cx="633" cy="212" rx="4" ry="9"/></g>
+        <path d="M748 246 q-10 -2 -8 -12 q2 -6 8 -6 h4 q6 0 8 6 q2 10 -8 12z" fill="#D4A017"/><rect x="747" y="224" width="10" height="5" rx="2" fill="#B8860B"/>
+        <!-- curtains, tied back -->
+        <rect x="580" y="56" width="222" height="8" rx="4" fill="#7C2D12"/>
+        <path d="M588 62 h24 q-6 56 4 92 q-16 44 -8 92 h-20 q4 -50 -6 -92 q10 -40 6 -92z" fill="#B91C1C"/>
+        <path d="M796 62 h-24 q6 56 -4 92 q16 44 8 92 h20 q-4 -50 6 -92 q-10 -40 -6 -92z" fill="#B91C1C"/>
+        <rect x="586" y="150" width="30" height="7" rx="3" fill="#FBBF24"/><rect x="768" y="150" width="30" height="7" rx="3" fill="#FBBF24"/>
+
+        <!-- hanging lamp -->
+        <path d="M500 0 V 66" stroke="#3B2418" stroke-width="2"/>
+        <path class="lamp-cone" d="M482 96 L 518 96 L 618 384 L 382 384 Z" fill="url(#lampcone)"/>
+        <path d="M488 66 h24 l16 30 h-56 z" fill="#EA580C"/>
+        <ellipse cx="500" cy="96" rx="28" ry="4" fill="#C2410C"/>
+        <ellipse class="bulb" cx="500" cy="99" rx="10" ry="5" fill="#FFF1B8"/>
+
+        <!-- ===== Nani (behind the counter) ===== -->
+        <path d="M440 384 C 440 330 452 304 476 296 L 524 296 C 548 304 560 330 560 384 Z" fill="url(#saree)"/>
+        <path d="M480 298 C 500 330 522 352 540 384" stroke="#7C2D12" stroke-width="12" fill="none" opacity=".85"/>
+        <path d="M486 298 C 506 330 528 352 546 384" stroke="#FBBF24" stroke-width="4" fill="none"/>
+        <path d="M490 262 h20 v32 q-10 7 -20 0z" fill="#B87A50"/>
+        <!-- woollen shawl over the shoulders -->
+        <path d="M444 318 C 450 300 470 290 488 288 L 512 288 C 530 290 550 300 556 318 L 550 336 C 538 318 520 308 500 308 C 480 308 462 318 450 336 Z" fill="url(#shawl)"/>
+        <path d="M450 330 C 444 350 444 368 446 384 L 468 384 C 466 362 468 344 474 318 Z" fill="url(#shawl)"/>
+        <path d="M450 336 C 462 318 480 308 500 308 C 520 308 538 318 550 336" stroke="#FBBF24" stroke-width="2" stroke-dasharray="3 4" fill="none"/>
+        <!-- head -->
+        <g class="nani-head">
+          <circle cx="533" cy="252" r="13" fill="#CBD0D6"/>
+          <g fill="#fff"><circle cx="540" cy="242" r="2.4"/><circle cx="545" cy="249" r="2.4"/><circle cx="545" cy="257" r="2.4"/><circle cx="540" cy="263" r="2.4"/></g>
+          <ellipse cx="500" cy="232" rx="37" ry="39" fill="#D1D5DB"/>
+          <circle cx="467" cy="242" r="6" fill="#B87A50"/><circle cx="533" cy="242" r="6" fill="#B87A50"/>
+          <circle cx="467" cy="252" r="3" fill="#FBBF24"/><circle cx="533" cy="252" r="3" fill="#FBBF24"/>
+          <ellipse cx="500" cy="242" rx="31" ry="34" fill="#C98A5E"/>
+          <path d="M469 234 C 466 204 486 196 500 204 C 514 196 534 204 531 234 C 526 216 514 210 501 214 L 499 214 C 486 210 474 216 469 234 Z" fill="#E5E7EB"/>
+          <path d="M500 203 V 213" stroke="#B6BCC4" stroke-width="1.5"/>
+          <path d="M477 222 q8 -10 20 -11 M523 222 q-8 -10 -20 -11" stroke="#C5CAD1" stroke-width="1.4" fill="none"/>
+          <path d="M480 230 q7 -4 14 0 M506 230 q7 -4 14 0" stroke="#9CA3AF" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+          <circle cx="500" cy="223" r="2.6" fill="#DC2626"/>
+          <ellipse class="blink" cx="487" cy="242" rx="2.8" ry="3.4" fill="#2A1208"/>
+          <ellipse class="blink" cx="513" cy="242" rx="2.8" ry="3.4" fill="#2A1208"/>
+          <circle cx="488" cy="241" r=".9" fill="#fff"/><circle cx="514" cy="241" r=".9" fill="#fff"/>
+          <circle cx="487" cy="242" r="10.5" fill="#fff" fill-opacity=".14" stroke="#6B3A1F" stroke-width="2.2"/>
+          <circle cx="513" cy="242" r="10.5" fill="#fff" fill-opacity=".14" stroke="#6B3A1F" stroke-width="2.2"/>
+          <path d="M497.5 241 h5 M476.5 240 L 468 238 M523.5 240 L 532 238" stroke="#6B3A1F" stroke-width="2"/>
+          <path d="M473 249 l-4 2 M527 249 l4 2" stroke="#9A6440" stroke-width="1.2" stroke-linecap="round"/>
+          <path d="M500 244 q-4 9 0 11 q3 1 4 -1" stroke="#9A6440" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+          <circle cx="479" cy="258" r="6" fill="#F28B82" opacity=".45"/><circle cx="521" cy="258" r="6" fill="#F28B82" opacity=".45"/>
+          <path d="M488 261 q12 12 24 0 q-12 4 -24 0z" fill="#8B2C14"/>
+          <path d="M491 262 q9 3 18 0" stroke="#fff" stroke-width="1.6" fill="none" opacity=".8"/>
+        </g>
+        <!-- the AI pendant, recording -->
+        <path d="M487 282 q13 30 26 0" stroke="#FBBF24" stroke-width="1.6" fill="none"/>
+        <circle class="pring" cx="500" cy="320" r="10" fill="none" stroke="#FBBF24" stroke-width="2"/>
+        <circle class="pring p2" cx="500" cy="320" r="10" fill="none" stroke="#FB923C" stroke-width="2"/>
+        <rect x="493" y="311" width="14" height="18" rx="4" fill="#1E293B" stroke="#475569" stroke-width="1"/>
+        <circle cx="500" cy="318" r="3.4" fill="#60A5FA"/>
+        <circle class="rec-dot" cx="504" cy="325" r="1.6" fill="#EF4444"/>
+
+        <!-- ===== counter ===== -->
+        <rect x="228" y="380" width="572" height="16" rx="3" fill="#D9C4A3"/>
+        <rect x="228" y="380" width="572" height="3" fill="#F1E3CB"/>
+        <rect x="232" y="396" width="568" height="88" fill="url(#wood)"/>
+        <g stroke="#5A2C14" stroke-width="2" fill="#8A4A24">
+          <rect x="242" y="404" width="130" height="70" rx="5"/><rect x="382" y="404" width="130" height="70" rx="5"/>
+          <rect x="522" y="404" width="130" height="70" rx="5"/><rect x="662" y="404" width="130" height="70" rx="5"/>
+        </g>
+        <g fill="#FBBF24"><rect x="296" y="412" width="22" height="4" rx="2"/><rect x="436" y="412" width="22" height="4" rx="2"/><rect x="576" y="412" width="22" height="4" rx="2"/><rect x="716" y="412" width="22" height="4" rx="2"/></g>
+        <rect x="232" y="478" width="568" height="6" fill="#4A220E"/>
+
+        <!-- chopping board, carrots, grater -->
+        <rect x="258" y="368" width="126" height="12" rx="6" fill="#C08A52"/><rect x="258" y="368" width="126" height="3" rx="1.5" fill="#D9A56C"/>
+        <path d="M268 366 q30 -9 58 -2 q-28 9 -58 2z" fill="#F97316"/>
+        <path d="M326 364 l11 -7 M326 364 l13 -1 M326 364 l10 5" stroke="#16A34A" stroke-width="2.6" stroke-linecap="round"/>
+        <path d="M276 360 q24 -7 46 -2 q-22 7 -46 2z" fill="#EA580C"/>
+        <g stroke="#FB923C" stroke-width="2.2" stroke-linecap="round"><path d="M340 365 l5 -2 M346 367 l6 1 M352 364 l5 2 M344 362 l6 0"/></g>
+        <path d="M360 368 l6 -36 h14 l6 36z" fill="url(#steel)"/><rect x="364" y="326" width="18" height="6" rx="3" fill="#374151"/>
+        <g fill="#6B7280"><circle cx="369" cy="342" r="1.2"/><circle cx="375" cy="342" r="1.2"/><circle cx="369" cy="350" r="1.2"/><circle cx="375" cy="350" r="1.2"/><circle cx="369" cy="358" r="1.2"/><circle cx="375" cy="358" r="1.2"/></g>
+
+        <!-- gas stove -->
+        <rect x="438" y="368" width="232" height="12" rx="4" fill="#1F2937"/>
+        <rect x="438" y="368" width="232" height="2" fill="#4B5563"/>
+        <g fill="#9CA3AF"><circle cx="452" cy="375" r="3.4"/><circle cx="466" cy="375" r="3.4"/><circle cx="642" cy="375" r="3.4"/><circle cx="656" cy="375" r="3.4"/></g>
+        <path class="flame f2" d="M476 369 q4 -8 8 0 q4 -9 8 0 q4 -8 8 0 q4 -9 8 0 q4 -8 8 0 q4 -9 8 0z" fill="#60A5FA"/>
+        <path class="flame f3" d="M592 369 q4 -8 8 0 q4 -9 8 0 q4 -8 8 0 q4 -9 8 0 q4 -8 8 0z" fill="#60A5FA"/>
+
+        <!-- pressure cooker with whistle -->
+        <rect x="588" y="318" width="56" height="46" rx="10" fill="url(#steel)"/>
+        <rect x="588" y="350" width="56" height="5" fill="#6B7280" opacity=".5"/>
+        <path d="M592 318 q24 -14 48 0z" fill="#E5E7EB"/>
+        <ellipse cx="616" cy="318" rx="29" ry="5" fill="#D1D5DB"/>
+        <rect x="640" y="310" width="50" height="8" rx="4" fill="#1F2937"/>
+        <g class="whistle"><rect x="612" y="298" width="8" height="12" rx="2" fill="#374151"/><circle cx="616" cy="298" r="5" fill="#111827"/></g>
+        <g class="puff"><circle cx="616" cy="284" r="9" fill="#FFF7ED"/><circle cx="606" cy="276" r="7" fill="#FFF7ED"/><circle cx="626" cy="274" r="8" fill="#FFF7ED"/><circle cx="616" cy="266" r="6" fill="#FFF7ED"/></g>
+        <text class="puff-text" x="640" y="270" font-family="Georgia, serif" font-weight="700" font-size="15" fill="#FFF7ED">seeeti!</text>
+
+        <!-- kadai with halwa -->
+        <ellipse cx="500" cy="338" rx="56" ry="9" fill="none" stroke="#3A3A3A" stroke-width="4"/>
+        <path d="M444 338 h112 a56 26 0 0 1 -112 0z" fill="#2B2B2B"/>
+        <ellipse cx="500" cy="338" rx="51" ry="7" fill="#E8701A"/>
+        <g transform="translate(500 338) scale(1 .14)"><circle class="halwa-swirl" r="34" fill="none" stroke="#FDBA74" stroke-width="12" stroke-dasharray="30 24" opacity=".85"/></g>
+        <ellipse cx="482" cy="337" rx="4" ry="1.4" fill="#FEF3C7"/><ellipse cx="514" cy="339" rx="3.4" ry="1.2" fill="#86EFAC"/><ellipse cx="526" cy="336" rx="3" ry="1.1" fill="#FEF3C7"/>
+        <circle class="bubble" cx="474" cy="338" r="2.4" fill="#FDBA74"/>
+        <circle class="bubble b2" cx="520" cy="340" r="2" fill="#FDBA74"/>
+        <circle class="bubble b3" cx="496" cy="336" r="1.8" fill="#FDBA74"/>
+        <path d="M444 336 q-12 -2 -12 8 q6 4 14 0" stroke="#2B2B2B" stroke-width="4" fill="none"/>
+        <path d="M556 336 q12 -2 12 8 q-6 4 -14 0" stroke="#2B2B2B" stroke-width="4" fill="none"/>
+        <path class="steam short" d="M462 328 c -6 -9 6 -13 0 -22" stroke="#FFF7ED" stroke-width="4" fill="none" stroke-linecap="round" opacity=".9"/>
+        <path class="steam short st2" d="M540 328 c -6 -9 6 -13 0 -22" stroke="#FFF7ED" stroke-width="4" fill="none" stroke-linecap="round" opacity=".9"/>
+        <path class="steam short st3" d="M552 330 c -6 -9 6 -13 0 -20" stroke="#FFF7ED" stroke-width="4" fill="none" stroke-linecap="round" opacity=".9"/>
+
+        <!-- arms: one steadies the kadai, one stirs -->
+        <path d="M460 306 C 436 318 432 330 446 334" stroke="#7F1D2D" stroke-width="16" fill="none" stroke-linecap="round"/>
+        <circle cx="448" cy="335" r="7.5" fill="#C98A5E"/>
+        <g class="stir-arm">
+          <path d="M540 306 C 568 318 566 330 536 332" stroke="#7F1D2D" stroke-width="16" fill="none" stroke-linecap="round"/>
+          <path d="M534 332 L 510 344" stroke="#8B5A2B" stroke-width="4.5" stroke-linecap="round"/>
+          <circle cx="534" cy="332" r="7.5" fill="#C98A5E"/>
+        </g>
+        <path d="M444 338 a56 9 0 0 0 112 0" stroke="#444" stroke-width="4" fill="none"/>
+
+        <!-- masala dabba -->
+        <ellipse cx="736" cy="373" rx="40" ry="9" fill="url(#steel)"/>
+        <ellipse cx="736" cy="371" rx="36" ry="7" fill="#9CA3AF"/>
+        <g><ellipse cx="736" cy="371" rx="6" ry="2" fill="#DC2626"/><ellipse cx="718" cy="369" rx="6" ry="2" fill="#EAB308"/><ellipse cx="754" cy="369" rx="6" ry="2" fill="#65A30D"/>
+          <ellipse cx="722" cy="374" rx="6" ry="2" fill="#B45309"/><ellipse cx="750" cy="374" rx="6" ry="2" fill="#7C2D12"/><ellipse cx="728" cy="367" rx="5" ry="1.6" fill="#F59E0B"/><ellipse cx="744" cy="367" rx="5" ry="1.6" fill="#F5F5F4"/></g>
+
+        <!-- floor, rug and the sleeping cat -->
+        <rect y="484" width="800" height="76" fill="url(#floor)"/>
+        <g stroke="#2A1208" stroke-width="2" opacity=".5"><path d="M0 512h800M0 538h800"/><path d="M140 484v28M330 512v26M560 484v28M720 512v26M60 538v22M440 538v22"/></g>
+        <rect x="20" y="480" width="198" height="10" rx="3" fill="#6B3A22"/>
+        <ellipse cx="124" cy="526" rx="100" ry="22" fill="#9F1239"/>
+        <ellipse cx="124" cy="526" rx="82" ry="15" fill="none" stroke="#FBBF24" stroke-width="3" stroke-dasharray="6 6"/>
+        <g transform="translate(-98 18)">
+          <path class="cat-tail" d="M266 506 q 34 6 30 -18" stroke="#D9894A" stroke-width="9" fill="none" stroke-linecap="round"/>
+          <g class="cat-breath">
+            <ellipse cx="240" cy="500" rx="34" ry="18" fill="#E8A15C"/>
+            <path d="M226 488 q 14 -6 28 0" stroke="#C97A3E" stroke-width="3" fill="none"/>
+          </g>
+          <circle cx="210" cy="500" r="15" fill="#E8A15C"/>
+          <path d="M199 490 l2 -12 l8 9z M213 486 l7 -10 l3 12z" fill="#E8A15C"/>
+          <path d="M203 500 q 4 3 8 0 M215 500 q 4 3 8 0" stroke="#5A2410" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+          <text class="zz" x="186" y="474" font-size="14" fill="#FFF7ED" font-family="Georgia">z</text>
+          <text class="zz z2" x="176" y="460" font-size="11" fill="#FFF7ED" font-family="Georgia">z</text>
+        </g>
+
+        <!-- room light: fire on the left, soft vignette -->
+        <rect width="800" height="560" fill="url(#firelight)" class="fire-glow" pointer-events="none"/>
+        <rect width="800" height="560" fill="url(#vignette)" pointer-events="none"/>
+      </svg>
+    </div>
+    <div class="scene-caption">❄ Nani's kitchen - wearing her AI pendant</div>
+  </div>
+</section>
+
+<!-- ===================== STORY ===================== -->
+<section class="story" id="story">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="kicker">The story</span>
+      <h2>Nani's recipes deserve an audience</h2>
+      <p>She cooks the best gajar ka halwa in the city. But filming, editing, captioning and posting? That's a second full-time job. So we built a kitchen helper that does it for her.</p>
+    </div>
+    <div class="story-grid">
+      <div class="story-card reveal d1"><div class="flurry on-light" data-flakes="6"></div><div class="big">Cook</div><h3>Just cook, hands-free</h3><p>She wears the pendant and cooks. No tripod, no phone to hold.</p></div>
+      <div class="story-card reveal d2"><div class="flurry on-light" data-flakes="6"></div><div class="big">Create</div><h3>The AI does the editing</h3><p>The raw clips come back as a catchy reel - hook, captions, music and the final dish.</p></div>
+      <div class="story-card reveal d3"><div class="flurry on-light" data-flakes="6"></div><div class="big">Grow</div><h3>A menu people want</h3><p>The assistant follows the trends and festivals, and helps her decide what to cook next.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== FEATURES ===================== -->
+<section class="features" id="features">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="kicker">Features</span>
+      <h2>Everything Nani needs, nothing she doesn't</h2>
+      <p>Five features, built for a home cook - not a video editor.</p>
+    </div>
+
+    <!-- 1. Hardware pendant -->
+    <article class="feature flip" id="pendant">
+      <div class="reveal from-right">
+        <div class="feature-num">01 - The Nani Pendant</div>
+        <h3>No tripod. No phone in hand. Just cook.</h3>
+        <p>Filming yourself while cooking usually means a tripod, a phone propped at the right angle and stopping to check it. Nani wears a small pendant with a camera and a clear digital mic instead - and both hands stay on the cooking.</p>
+        <ul>
+          <li>Replaces the tripod and the phone-in-hand</li>
+          <li>Films and listens from right where she stands; the app keeps picture and sound in sync</li>
+          <li>Live preview, flash and rotation in the app, plus a one-tap mic check</li>
+          <li>Works over USB today, ready for Wi-Fi</li>
+        </ul>
+      </div>
+      <div class="feature-art dark reveal from-left">
+        <div class="flurry" data-flakes="16"></div>
+        <div class="no-tripod">
+          <svg viewBox="0 0 90 100" aria-hidden="true">
+            <rect x="30" y="6" width="30" height="50" rx="5" fill="#CBD5E1"/><rect x="34" y="12" width="22" height="36" rx="2" fill="#334155"/>
+            <path d="M45 56 v12 M45 68 L 22 96 M45 68 L 68 96 M45 68 V 96" stroke="#CBD5E1" stroke-width="4" stroke-linecap="round"/>
+            <path class="strike" d="M8 92 L 84 8" stroke="#EF4444" stroke-width="7" stroke-linecap="round"/>
+          </svg>
+          <span>No tripod.<br>No hands.</span>
+        </div>
+        <span class="side-note n2">🙌 Both hands free</span>
+        <span class="side-note n3">📡 Live preview in the app</span>
+        <div class="pendant-stage">
+          <svg class="pendant-svg" viewBox="0 0 320 320" aria-label="The Nani pendant recording">
+            <path d="M110 20 Q 160 120 210 20" stroke="#FBBF24" stroke-width="4" fill="none"/>
+            <circle class="ring" cx="160" cy="170" r="60" fill="none" stroke="#FB923C" stroke-width="3"/>
+            <circle class="ring r2" cx="160" cy="170" r="60" fill="none" stroke="#FBBF24" stroke-width="3"/>
+            <rect x="110" y="100" width="100" height="140" rx="26" fill="#1E293B" stroke="#475569" stroke-width="3"/>
+            <circle cx="160" cy="150" r="30" fill="#0F172A" stroke="#64748B" stroke-width="4"/>
+            <circle cx="160" cy="150" r="18" fill="#1D4ED8"/><circle cx="160" cy="150" r="9" fill="#0B1020"/>
+            <circle cx="153" cy="143" r="4" fill="#BFDBFE"/>
+            <circle class="rec-dot" cx="194" cy="116" r="5" fill="#EF4444"/>
+            <g fill="#94A3B8"><circle cx="148" cy="206" r="2.4"/><circle cx="156" cy="206" r="2.4"/><circle cx="164" cy="206" r="2.4"/><circle cx="172" cy="206" r="2.4"/><circle cx="152" cy="214" r="2.4"/><circle cx="160" cy="214" r="2.4"/><circle cx="168" cy="214" r="2.4"/></g>
+            <g fill="#FBBF24">
+              <rect class="wave" x="232" y="140" width="8" height="60" rx="4"/><rect class="wave w2" x="246" y="130" width="8" height="80" rx="4"/>
+              <rect class="wave w3" x="260" y="145" width="8" height="50" rx="4"/><rect class="wave w4" x="274" y="135" width="8" height="70" rx="4"/>
+              <rect class="wave w5" x="288" y="150" width="8" height="40" rx="4"/>
+            </g>
+            <text x="160" y="290" text-anchor="middle" fill="#FDE68A" font-family="Georgia" font-size="16">● REC 00:42</text>
+          </svg>
+        </div>
+      </div>
+    </article>
+
+    <div class="modes-head reveal">
+      <h4>Four ways to record</h4>
+      <p>Mix the phone and the pendant - the app keeps them in sync.</p>
+    </div>
+    <div class="modes">
+      <div class="mode reveal d1"><div class="flurry on-light" data-flakes="5"></div><span class="n">1</span><div class="ic">📱🎙️</div><h4>Phone camera + phone mic</h4><p>The simplest way - everything from the phone.</p></div>
+      <div class="mode reveal d2"><div class="flurry on-light" data-flakes="5"></div><span class="n">2</span><div class="ic">📱📿</div><h4>Phone camera + Nani mic</h4><p>Phone films, the pendant records clear voice.</p></div>
+      <div class="mode reveal d3"><div class="flurry on-light" data-flakes="5"></div><span class="n">3</span><div class="ic">📿📿</div><h4>Nani camera + Nani mic</h4><p>Completely hands-free from the pendant.</p></div>
+      <div class="mode reveal d3"><div class="flurry on-light" data-flakes="5"></div><span class="n">4</span><div class="ic">📿📱</div><h4>Nani camera + phone mic</h4><p>The pendant films, the phone records the sound.</p></div>
+    </div>
+
+    <!-- 2. Automatic video editing -->
+    <article class="feature wide" id="auto-edit">
+      <div class="wide-head reveal">
+        <div>
+          <div class="feature-num">02 - Automatic Video Editing</div>
+          <h3>Raw clips in. A catchy reel out.</h3>
+          <p>As soon as the recorded clips reach the app, the AI editor watches every second, keeps the best moments and cuts away the waiting, the silences and the shaky bits. Then it builds a vertical reel that's ready to post.</p>
+        </div>
+        <ul>
+          <li>A scroll-stopping hook in the first second</li>
+          <li>Word-by-word captions synced to Nani's voice</li>
+          <li>Step numbers, a "you'll need" card and the final dish shot</li>
+          <li>Music, sound effects, LOL moments and quick transitions</li>
+        </ul>
+      </div>
+      <div class="feature-art dark reel-art reveal">
+        <div class="flurry" data-flakes="18"></div>
+        <div class="studio">
+          <div class="editor" id="editor">
+            <div class="ed-head">
+              <span class="dots"><i></i><i></i><i></i></span>
+              <b>Nani AI Editor</b>
+              <span class="ed-status" id="edStatus">Waiting for clips…</span>
+            </div>
+            <div class="ed-steps" id="edSteps">
+              <span>Import</span><span>Find moments</span><span>Cut</span><span>Polish</span><span>Ready</span>
+            </div>
+            <div class="raw-row" id="rawRow">
+              <div class="raw"><div class="thumb bg-carrot"><svg viewBox="0 0 160 120"><use href="#art-carrot"/></svg><em>● REC</em><small>06:12</small></div><span>clip_01.mp4</span></div>
+              <div class="raw"><div class="thumb bg-pot"><svg viewBox="0 0 160 120"><use href="#art-wait"/></svg><em>● REC</em><small>04:47</small></div><span>clip_02.mp4</span></div>
+              <div class="raw"><div class="thumb bg-final"><svg viewBox="0 0 160 120"><use href="#art-ghee"/></svg><em>● REC</em><small>03:33</small></div><span>clip_03.mp4</span></div>
+              <div class="monitor" id="monitor">
+                <div class="mframe" id="mFrame"><svg viewBox="0 0 160 120"><use id="mUse" href="#art-wait"/></svg><i class="scanline"></i><b class="mbox"></b></div>
+                <div class="minfo"><span class="mtag" id="mTag">AI is watching…</span><small id="mWhy">Looking for the moments worth keeping</small></div>
+              </div>
+            </div>
+            <div class="timeline">
+              <div class="track" id="track"></div>
+              <div class="wavebars" id="wavebars"></div>
+              <div class="playhead" id="playhead"></div>
+            </div>
+            <div class="tags" id="edTags">
+              <span>🎯 Hook</span><span>💬 Captions</span><span>🔢 Step numbers</span><span>🎵 Music</span><span>😂 LOL burst</span><span>✨ Transitions</span>
+            </div>
+            <div class="ed-foot">
+              <div class="ed-bar"><i id="edBar"></i></div>
+              <div class="ed-time">Raw <b>14:32</b> → Reel <b id="durNow">--:--</b></div>
+            </div>
+          </div>
+
+          <div class="flow-arrow" aria-hidden="true"><i></i><i></i><i></i></div>
+
+          <div class="rphone">
+            <div class="rscreen" id="rscreen">
+              <div class="rs bg-hook" data-s="hook"><svg viewBox="0 0 120 120"><use href="#art-bowl"/></svg></div>
+              <div class="rs bg-carrot" data-s="carrot"><svg viewBox="0 0 160 120"><use href="#art-carrot"/></svg></div>
+              <div class="rs bg-pot" data-s="pot"><svg viewBox="0 0 160 120"><use href="#art-pot"/></svg></div>
+              <div class="rs bg-ghee" data-s="lol"><svg viewBox="0 0 160 120"><use href="#art-ghee"/></svg></div>
+              <div class="rs bg-final" data-s="final"><svg viewBox="0 0 120 120"><use href="#art-bowl"/></svg></div>
+              <div class="rflash" id="rflash"></div>
+
+              <div class="r-top"><b>Reels</b><span>📷</span></div>
+              <div class="r-hook"><div class="t">Nani's SECRET<br>winter halwa 🔥</div><div class="p">WATCH TILL THE END 👀</div></div>
+              <div class="r-need"><b>You'll need</b><span>🥕 carrots</span><span>🥛 milk</span><span>🧈 ghee</span></div>
+              <div class="r-step" id="rStep">1</div>
+              <div class="r-lol"><span>😂</span><b>LOL</b></div>
+              <div class="r-end"><b>Recipe in caption ⬇</b><span>Follow for more</span></div>
+              <div class="r-cap" id="rCap"></div>
+              <div class="r-rail">
+                <div class="like" id="rLike"><span>♥</span><small id="rLikes">0</small></div>
+                <div><span>💬</span><small id="rComments">0</small></div>
+                <div><span>➤</span><small>Share</small></div>
+              </div>
+              <div class="r-user"><i>N</i><b>nanis.kitchen</b><em>Follow</em></div>
+              <div class="r-audio"><span class="eq"><i></i><i></i><i></i></span>Original audio · Nani's Kitchen</div>
+              <div class="r-prog"><i id="rProg"></i></div>
+
+              <div class="rrender" id="rRender">
+                <svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" fill="none" stroke="rgba(255,255,255,.15)" stroke-width="8"/><circle id="rRing" cx="50" cy="50" r="42" fill="none" stroke="#FB923C" stroke-width="8" stroke-linecap="round" stroke-dasharray="264" stroke-dashoffset="264" transform="rotate(-90 50 50)"/></svg>
+                <b id="rPct">0%</b>
+                <span id="rMsg">Waiting for raw clips</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <!-- 3. Chat-to-edit director -->
+    <article class="feature">
+      <div class="reveal from-left">
+        <div class="feature-num">03 - Chat-to-Edit Video Director</div>
+        <h3>"Isko catchy bana do" - and it does</h3>
+        <p>Nani doesn't need to know what a transition is. She tells the editor what she wants, in her own words, and the reel is re-made.</p>
+        <ul>
+          <li>Change caption colours and fonts, music, animations and pacing by chatting</li>
+          <li>Looks up what's trending and can fetch new fonts</li>
+          <li>Understands Hindi, English, Hinglish and Punjabi - by text or voice</li>
+          <li>Only promises what it does: every change it mentions is applied to the render</li>
+        </ul>
+      </div>
+      <div class="feature-art reveal from-right">
+        <div class="flurry" data-flakes="12"></div>
+        <div class="chat" id="editChat">
+          <div class="chat-head"><div class="av">AI</div><div><b>Video Director</b><small>● online</small></div></div>
+          <div class="chat-body" id="editChatBody"></div>
+          <div class="lang-pills"><span>हिंदी</span><span>English</span><span>Hinglish</span><span>ਪੰਜਾਬੀ</span></div>
+        </div>
+      </div>
+    </article>
+
+    <!-- 4. Menu & trends assistant -->
+    <article class="feature flip">
+      <div class="reveal from-right">
+        <div class="feature-num">04 - Menu &amp; Trends Assistant</div>
+        <h3>Knows what the city wants to eat this season</h3>
+        <p>Nani asks what to cook next. The assistant checks what's trending on Instagram, YouTube and across the web, looks at the festivals coming up this winter, and suggests dishes - matched against her own menu.</p>
+        <ul>
+          <li>Follows food trends on Instagram Reels, YouTube and the wider web</li>
+          <li>Plans around the season and festivals - Christmas, Lohri, Makar Sankranti</li>
+          <li>Suggests what to add to the menu, and adds it when she says yes</li>
+          <li>Answers in Hindi, English, Hinglish or Punjabi; never invents prices or sales figures</li>
+        </ul>
+      </div>
+      <div class="feature-art reveal from-left">
+        <div class="flurry" data-flakes="12"></div>
+        <div class="chat" id="askChat">
+          <div class="chat-head"><div class="av">🧡</div><div><b>Nani's Assistant</b><small>● watching the trends</small></div></div>
+          <div class="fest" id="fest"><span data-f="xmas">🎄 Christmas · Dec</span><span data-f="lohri">🔥 Lohri · Jan</span><span data-f="sankranti">🪁 Sankranti · Jan</span></div>
+          <div class="chat-body tall" id="askChatBody"></div>
+        </div>
+      </div>
+    </article>
+
+    <!-- 5. Menu management -->
+    <article class="feature">
+      <div class="reveal from-left">
+        <div class="feature-num">05 - Menu Management</div>
+        <h3>What's on, what's off - at a glance</h3>
+        <p>Every dish she knows lives in one place. Today's active menu sits on top and everything else below. One tap puts a dish on the menu or takes it off.</p>
+        <ul>
+          <li>Active and inactive dishes, clearly separated</li>
+          <li>One tap to switch a dish on or off</li>
+          <li>Search any dish instantly</li>
+          <li>The + button adds a new dish - typed or spoken</li>
+        </ul>
+      </div>
+      <div class="feature-art reveal from-right">
+        <div class="flurry" data-flakes="12"></div>
+        <div class="menu-board">
+          <div class="mb-head"><b>Today's menu</b><span><i id="activeCount">2</i> active · <i id="offCount">2</i> off</span></div>
+          <div class="search">🔍 <span id="searchText"></span><span class="caret"></span></div>
+          <div class="dish"><div class="em">🥕</div><div class="nm">Gajar Ka Halwa<small>On the menu · ₹180</small></div><div class="toggle on"></div></div>
+          <div class="dish"><div class="em">🥬</div><div class="nm">Sarson Ka Saag<small>On the menu · ₹220</small></div><div class="toggle on"></div></div>
+          <div class="dish off" id="laddooRow"><div class="em">🟤</div><div class="nm">Til-Gud Laddoo<small id="laddooSub">Not on the menu</small></div><div class="toggle" id="laddooToggle"></div></div>
+          <div class="dish off"><div class="em">🍬</div><div class="nm">Punjabi Pinni<small>Not on the menu</small></div><div class="toggle"></div></div>
+          <div class="fab">+</div>
+        </div>
+      </div>
+    </article>
+  </div>
+</section>
+
+<!-- ===================== HOW IT WORKS ===================== -->
+<section class="how" id="how">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="kicker">How it works</span>
+      <h2>From stove to story in four steps</h2>
+    </div>
+    <div class="steps">
+      <div class="step reveal d1"><div class="bubble">📿<div class="flurry on-light" data-flakes="4"></div></div><h4>Wear &amp; cook</h4><p>Nani cooks as she always does, the pendant recording.</p></div>
+      <div class="step reveal d2"><div class="bubble">🎥<div class="flurry on-light" data-flakes="4"></div></div><h4>Send the clips</h4><p>Raw clips reach the app - from the pendant or the phone.</p></div>
+      <div class="step reveal d3"><div class="bubble">✨<div class="flurry on-light" data-flakes="4"></div></div><h4>AI edits</h4><p>Hook, captions, music and steps - a reel, made for her.</p></div>
+      <div class="step reveal d3"><div class="bubble">📈<div class="flurry on-light" data-flakes="4"></div></div><h4>Share &amp; plan</h4><p>Post the reel, tweak it by chatting, plan the menu.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== DOWNLOAD ===================== -->
+<section class="download" id="download">
+  <div class="wrap">
+    <div class="dl-card reveal">
+      <div class="flurry" data-flakes="26"></div>
+      <div class="fireside"></div>
+      <div>
+        <span class="kicker">Download</span>
+        <h2>Bring Nani's Kitchen AI home</h2>
+        <p>Get the Android app and start turning winter cooking into reels.</p>
+        <a class="btn btn-primary dl-btn" id="dlBtn" href="downloads/NanisKitchenAI.apk" download>
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6M5 21h14"/></svg>
+          Download the APK
+        </a>
+        <div class="dl-toast" id="dlToast"></div>
+        <div class="dl-meta"><span>🤖 Android 8.0+</span><span id="apkSize">📦 checking size...</span><span>🧪 Preview build</span></div>
+      </div>
+      <ol class="install">
+        <li>Tap <b>Download the APK</b> on your Android phone (or copy the file to it).</li>
+        <li>Open the file. If asked, allow <b>Install unknown apps</b> for your browser or file manager.</li>
+        <li>Open <b>Nani's Kitchen AI</b>, finish the quick setup, and connect to your kitchen server from <b>Record → Server</b>.</li>
+      </ol>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">Made with <span class="heart">♥</span> in Nani's kitchen · Nani's Kitchen AI</div>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
