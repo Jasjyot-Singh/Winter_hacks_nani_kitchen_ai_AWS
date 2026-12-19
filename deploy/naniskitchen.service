@@ -1,0 +1,16 @@
+[Unit]
+Description=Nani's Kitchen AI Spring Boot + Python AI Backend
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/nanis-kitchen/backend
+EnvironmentFile=/etc/naniskitchen.env
+ExecStart=/usr/bin/java -Xmx650m -jar /opt/naniskitchen/backend/target/nanis-kitchen-backend-1.0.0.jar
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+
