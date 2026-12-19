@@ -340,3 +340,344 @@
     "timestampStart": "",
     "timestampEnd": "",
     "translatedInstruction": "Melt the jaggery with 1 tbsp water on low flame until it bubbles into a thick syrup. A drop in cold water should form a soft ball.",
+    "visualCue": "Syrup forms a soft ball"
+   },
+   {
+    "stepNumber": 4,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Turn off the flame. Quickly mix in the til, peanuts, coconut, cardamom and ghee.",
+    "visualCue": "Everything coated in glossy syrup"
+   },
+   {
+    "stepNumber": 5,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "With ghee-greased palms, shape 12 laddoos while warm. Cool completely and store in an airtight jar for up to 2 weeks.",
+    "visualCue": "Round, firm laddoos"
+   }
+  ]
+ },
+ {
+  "recipeId": "rec_pinni_04",
+  "title": "Punjabi Pinni",
+  "cuisine": "Punjabi",
+  "description": "Rich whole-wheat and ghee laddoos with nuts and edible gum - the classic Punjabi winter energy sweet.",
+  "prepTimeMinutes": 20,
+  "cookTimeMinutes": 40,
+  "servings": 12,
+  "verificationStatus": "SAVED",
+  "isWinterSpecial": true,
+  "festivals": [
+   "Lohri"
+  ],
+  "naniTips": [
+   "Roast the flour on the lowest flame - it takes patience, but that is what gives pinni its nutty aroma.",
+   "Add the powdered sugar only after the mixture cools a little, or it melts and turns hard.",
+   "Fry the edible gum (gond) in ghee until it puffs like popcorn."
+  ],
+  "ingredients": [
+   {
+    "name": "Whole wheat flour (atta)",
+    "originalExpression": "2 cup",
+    "estimatedQuantity": 2,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Desi ghee",
+    "originalExpression": "1 cup",
+    "estimatedQuantity": 1,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Powdered sugar / boora",
+    "originalExpression": "1 cup",
+    "estimatedQuantity": 1,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Edible gum (gond)",
+    "originalExpression": "3 tbsp",
+    "estimatedQuantity": 3,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Almonds, chopped",
+    "originalExpression": "0.5 cup",
+    "estimatedQuantity": 0.5,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Cashews, chopped",
+    "originalExpression": "0.25 cup",
+    "estimatedQuantity": 0.25,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Makhana (fox nuts)",
+    "originalExpression": "1 cup",
+    "estimatedQuantity": 1,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Cardamom powder",
+    "originalExpression": "1 tsp",
+    "estimatedQuantity": 1,
+    "unit": "tsp",
+    "needsUserConfirmation": false
+   }
+  ],
+  "timeline": [
+   {
+    "stepNumber": 1,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Heat 2 tbsp ghee, fry the gond in small batches until it puffs up and turns white. Cool and crush coarsely.",
+    "visualCue": "Puffed white gond"
+   },
+   {
+    "stepNumber": 2,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Fry the almonds, cashews and makhana in a little ghee until lightly golden. Set aside.",
+    "visualCue": "Golden nuts"
+   },
+   {
+    "stepNumber": 3,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "In a heavy pan, heat the remaining ghee and add the atta. Roast on very low flame for 20-25 minutes, stirring constantly, until it turns golden brown and smells nutty.",
+    "visualCue": "Atta darkens to golden brown"
+   },
+   {
+    "stepNumber": 4,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Turn off the heat and cool for 5 minutes. Mix in the nuts, gond, cardamom and powdered sugar thoroughly.",
+    "visualCue": "Crumbly, fragrant mixture"
+   },
+   {
+    "stepNumber": 5,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "While still warm, press and shape into round pinnis. Cool and store in an airtight container for 3 weeks.",
+    "visualCue": "Firm round pinnis"
+   }
+  ]
+ },
+ {
+  "recipeId": "rec_gajak_05",
+  "title": "Til Gajak (Chikki)",
+  "cuisine": "North Indian",
+  "description": "Crunchy sesame and jaggery brittle, the street-side winter favourite made at home.",
+  "prepTimeMinutes": 10,
+  "cookTimeMinutes": 25,
+  "servings": 10,
+  "verificationStatus": "SAVED",
+  "isWinterSpecial": true,
+  "festivals": [
+   "Makar Sankranti",
+   "Lohri"
+  ],
+  "naniTips": [
+   "Work fast once the jaggery syrup is ready - it sets in minutes.",
+   "Grease the rolling pin and the plate well so the gajak does not stick.",
+   "The syrup must crack when dropped in cold water; otherwise the gajak will be chewy."
+  ],
+  "ingredients": [
+   {
+    "name": "White sesame seeds (til)",
+    "originalExpression": "250 g",
+    "estimatedQuantity": 250,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Jaggery (gud)",
+    "originalExpression": "250 g",
+    "estimatedQuantity": 250,
+    "unit": "g",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Desi ghee",
+    "originalExpression": "1 tbsp",
+    "estimatedQuantity": 1,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Cardamom powder",
+    "originalExpression": "0.5 tsp",
+    "estimatedQuantity": 0.5,
+    "unit": "tsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Chopped pistachios",
+    "originalExpression": "2 tbsp",
+    "estimatedQuantity": 2,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   }
+  ],
+  "timeline": [
+   {
+    "stepNumber": 1,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Dry roast the sesame seeds on low flame until light golden and popping. Keep warm.",
+    "visualCue": "Golden, popping seeds"
+   },
+   {
+    "stepNumber": 2,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Melt the jaggery with 2 tbsp water and cook on medium flame until the syrup turns thick and a drop sets hard and crisp in cold water.",
+    "visualCue": "Syrup cracks in cold water"
+   },
+   {
+    "stepNumber": 3,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Switch off the flame, stir in the ghee and cardamom, then add the warm sesame seeds and mix quickly.",
+    "visualCue": "Seeds coated evenly"
+   },
+   {
+    "stepNumber": 4,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Pour onto a greased plate and roll thin with a greased rolling pin. Sprinkle pistachios and press in.",
+    "visualCue": "Thin even sheet"
+   },
+   {
+    "stepNumber": 5,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Mark squares while warm, then break along the lines when fully cool. Store airtight.",
+    "visualCue": "Crisp golden squares"
+   }
+  ]
+ },
+ {
+  "recipeId": "rec_methi_06",
+  "title": "Methi Matar Malai",
+  "cuisine": "North Indian",
+  "description": "Creamy fenugreek-and-peas curry, a winter dinner staple.",
+  "prepTimeMinutes": 20,
+  "cookTimeMinutes": 30,
+  "servings": 4,
+  "verificationStatus": "SAVED",
+  "isWinterSpecial": true,
+  "festivals": [
+   "Winter Special"
+  ],
+  "naniTips": [
+   "Blanch the methi leaves for 1 minute in salted water to remove the bitterness.",
+   "Do not boil the curry hard after adding cream or it can split.",
+   "A pinch of sugar balances the methi bitterness."
+  ],
+  "ingredients": [
+   {
+    "name": "Fresh methi leaves",
+    "originalExpression": "2 cup",
+    "estimatedQuantity": 2,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Green peas",
+    "originalExpression": "1 cup",
+    "estimatedQuantity": 1,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Onion",
+    "originalExpression": "2 pcs",
+    "estimatedQuantity": 2,
+    "unit": "pcs",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Cashews",
+    "originalExpression": "10 pcs",
+    "estimatedQuantity": 10,
+    "unit": "pcs",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Fresh cream",
+    "originalExpression": "0.5 cup",
+    "estimatedQuantity": 0.5,
+    "unit": "cup",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Ginger-garlic paste",
+    "originalExpression": "1 tbsp",
+    "estimatedQuantity": 1,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Butter",
+    "originalExpression": "2 tbsp",
+    "estimatedQuantity": 2,
+    "unit": "tbsp",
+    "needsUserConfirmation": false
+   },
+   {
+    "name": "Garam masala",
+    "originalExpression": "0.5 tsp",
+    "estimatedQuantity": 0.5,
+    "unit": "tsp",
+    "needsUserConfirmation": false
+   }
+  ],
+  "timeline": [
+   {
+    "stepNumber": 1,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Blanch the methi in salted boiling water for 1 minute, drain, and chop finely.",
+    "visualCue": "Bright green leaves"
+   },
+   {
+    "stepNumber": 2,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Boil onions and cashews, then blend into a smooth paste.",
+    "visualCue": "Silky white-cream paste"
+   },
+   {
+    "stepNumber": 3,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Heat butter, add ginger-garlic paste and sauté 1 minute. Add the onion-cashew paste and cook on low flame for 6-8 minutes.",
+    "visualCue": "Paste turns thick, no raw smell"
+   },
+   {
+    "stepNumber": 4,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Add the peas and methi with 1/2 cup water, salt and a pinch of sugar. Simmer 8-10 minutes.",
+    "visualCue": "Peas turn tender"
+   },
+   {
+    "stepNumber": 5,
+    "timestampStart": "",
+    "timestampEnd": "",
+    "translatedInstruction": "Lower the flame, stir in the cream and garam masala, and cook 2 minutes. Serve hot with roti or paratha.",
+    "visualCue": "Creamy green curry"
+   }
+  ]
+ }
+]
