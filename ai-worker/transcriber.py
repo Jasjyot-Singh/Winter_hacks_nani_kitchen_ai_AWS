@@ -852,3 +852,430 @@ def _describe_frames_multimodal(b64_frames: list, timestamps: list) -> dict:
             None
         )
         if v_model:
+            for i, b64 in enumerate(b64_frames[:4]):
+                payload = {
+                    "model": v_model,
+                    "prompt": "Identify visible ingredients, utensil, and cooking action in 5-8 concise words.",
+                    "images": [b64],
+                    "stream": False,
+                }
+                req = urllib.request.Request(f"{OLLAMA_URL}/api/generate", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
+                resp = json.loads(urllib.request.urlopen(req, timeout=14).read().decode("utf-8"))
+                txt = resp.get("response", "").strip()
+                if txt:
+                    notes[i] = {"vision": txt[:70], "provider": f"ollama:{v_model}"}
+            if notes:
+                return notes
+    except Exception:
+        pass
+
+    # 2. Try Google Gemini Flash Multimodal API when GEMINI_API_KEY is configured
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if gemini_key:
+        try:
+            parts = [{
+                "text": (
+                    "For each numbered cooking video frame below, identify visible ingredients, utensils, and cooking action "
+                    "in crisp JSON: {\"frames\":[{\"index\":0,\"caption\":\"4-7 catchy words\",\"ingredients\":[\"...\"]}]}"
+                )
+            }]
+            for i, b64 in enumerate(b64_frames[:5]):
+                parts.append({"text": f"Frame {i} (t={round(timestamps[i],1)}s):"})
+                parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps({"contents": [{"parts": parts}]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            resp = json.loads(urllib.request.urlopen(req, timeout=14).read().decode("utf-8"))
+            raw = resp["candidates"][0]["content"]["parts"][0]["text"]
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            if m:
+                parsed = json.loads(m.group(0))
+                for fr in parsed.get("frames") or []:
+                    idx = int(fr.get("index", -1))
+                    cap = str(fr.get("caption", "")).strip()
+                    if 0 <= idx < len(b64_frames) and cap:
+                        notes[idx] = {
+                            "vision": cap[:70],
+                            "ingredients": fr.get("ingredients", [])[:4],
+                            "provider": "gemini-2.0-flash",
+                        }
+        except Exception:
+            pass
+    return notes
+
+
+def inspect_visual_semantics_cv2(ffmpeg: str, clip_path: str, timestamps: list) -> list:
+    """
+    Combine Multimodal Vision + OpenCV Face/Smile detection + Pan/Texture telemetry
+    to distinguish expressive cooking reactions/jokes from close-up stove/prep shots.
+    """
+    import cv2
+
+    face_cascade = None
+    smile_cascade = None
+    try:
+        face_cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
+        smile_cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_smile.xml"))
+    except Exception:
+        pass
+
+    descriptors = []
+    b64_frames = []
+    for idx, t_sec in enumerate(timestamps):
+        desc = {"t": round(t_sec, 2), "palette": "warm", "edgeDensity": 0.0, "hasRoundPan": False, "hasFace": False, "hasSmile": False, "brightness": 120}
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tf:
+                jpg = tf.name
+            subprocess.run(
+                [ffmpeg, "-nostdin", "-y", "-ss", str(max(0.0, t_sec)), "-i", clip_path, "-frames:v", "1", "-update", "1", "-q:v", "6", jpg],
+                check=True, capture_output=True, timeout=6
+            )
+            with open(jpg, "rb") as jf:
+                b64_frames.append(base64.b64encode(jf.read()).decode("utf-8"))
+            img = cv2.imread(jpg)
+            os.remove(jpg)
+            if img is not None:
+                small = cv2.resize(img, (240, 240))
+                hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+                mean_bgr = np.mean(small, axis=(0, 1))
+                b, g, r = float(mean_bgr[0]), float(mean_bgr[1]), float(mean_bgr[2])
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                edges = cv2.Canny(gray, 70, 170)
+                edge_dens = round(float(np.mean(edges > 0)), 3)
+                circles = cv2.HoughCircles(cv2.GaussianBlur(gray, (9, 9), 2), cv2.HOUGH_GRADIENT, dp=1.4, minDist=60, param1=90, param2=38, minRadius=30, maxRadius=110)
+
+                has_face, has_smile = False, False
+                if face_cascade is not None:
+                    faces = face_cascade.detectMultiScale(gray, 1.15, 4, minSize=(28, 28))
+                    has_face = len(faces) > 0
+                    if has_face and smile_cascade is not None:
+                        for (fx, fy, fw, fh) in faces[:2]:
+                            roi = gray[fy:fy + fh, fx:fx + fw]
+                            if len(smile_cascade.detectMultiScale(roi, 1.4, 12)) > 0:
+                                has_smile = True
+                                break
+
+                if g > r + 8 and g > b + 8:
+                    pal = "fresh green herbs/vegetables"
+                elif r > g + 25 and r > b + 40:
+                    pal = "deep red/orange spices or carrots"
+                elif r > 155 and g > 130 and b < 110:
+                    pal = "golden roasted / ghee-rich warmth"
+                elif np.mean(hsv[:, :, 2]) > 180 and np.mean(hsv[:, :, 1]) < 45:
+                    pal = "bright creamy milk/batter tones"
+                else:
+                    pal = "warm kitchen tones"
+
+                desc.update({
+                    "palette": pal,
+                    "edgeDensity": edge_dens,
+                    "hasRoundPan": bool(circles is not None and len(circles[0]) > 0),
+                    "hasFace": has_face,
+                    "hasSmile": has_smile,
+                    "brightness": int(np.mean(gray)),
+                })
+        except Exception:
+            b64_frames.append("")
+        descriptors.append(desc)
+
+    valid_b64 = [b if b else "" for b in b64_frames]
+    if any(valid_b64):
+        mm_notes = _describe_frames_multimodal([b for b in valid_b64 if b], timestamps)
+        for i, note in mm_notes.items():
+            if i < len(descriptors):
+                descriptors[i].update(note)
+    return descriptors
+
+
+def _understand_full_video_gemini(ffmpeg: str, clip_path: str, duration: float, title: str) -> list | None:
+    """When GEMINI_API_KEY is available, watch+hear a compact 480p version directly in gemini-2.5-flash."""
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if not gemini_key:
+        return None
+    low_mp4 = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+            low_mp4 = tf.name
+        subprocess.run(
+            [
+                ffmpeg, "-nostdin", "-y", "-t", str(min(75.0, duration)), "-i", clip_path,
+                "-vf", "scale=-2:480", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+                "-c:a", "aac", "-b:a", "64k", low_mp4,
+            ],
+            check=True, capture_output=True, timeout=30
+        )
+        if not os.path.exists(low_mp4) or os.path.getsize(low_mp4) > 14 * 1024 * 1024:
+            return None
+        with open(low_mp4, "rb") as vf:
+            b64_vid = base64.b64encode(vf.read()).decode("utf-8")
+        payload = {
+            "contents": [{
+                "parts": [
+                    {
+                        "text": (
+                            f"You are editing a cooking Reel titled '{title}' ({round(duration,1)}s). "
+                            "Watch AND listen to the complete video. Ignore hallway walking/greeting filler and return ONLY genuine recipe steps "
+                            "(INGREDIENT_PREP, COOKING_STEP, PLATING_RESULT) with accurate captions matching what is spoken & shown.\n"
+                            "Return strict JSON: {\"clips\":[{\"startSec\":1.2,\"endSec\":5.8,\"stage\":\"COOKING_STEP\",\"caption\":\"Warm two spoons of ghee\"}]}"
+                        )
+                    },
+                    {"inline_data": {"mime_type": "video/mp4", "data": b64_vid}},
+                ]
+            }]
+        }
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
+        resp = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
+        raw = resp["candidates"][0]["content"]["parts"][0]["text"]
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        if m:
+            parsed = json.loads(m.group(0))
+            clips = parsed.get("clips") or []
+            out = []
+            for c in clips:
+                st = max(0.0, min(duration - 1.8, float(c.get("startSec", 0.0))))
+                en = max(st + 1.8, min(duration, float(c.get("endSec", st + 3.5))))
+                cap = str(c.get("caption", "")).strip()
+                if cap:
+                    out.append({
+                        "startSec": round(st, 2),
+                        "endSec": round(en, 2),
+                        "stage": str(c.get("stage", "COOKING_STEP")),
+                        "caption": cap[:58],
+                        "fromTranscript": True,
+                        "reason": "gemini-2.5-flash multimodal step",
+                    })
+            return out or None
+    except Exception:
+        return None
+    finally:
+        if low_mp4 and os.path.exists(low_mp4):
+            try:
+                os.remove(low_mp4)
+            except Exception:
+                pass
+
+
+def understand_transcript_and_clip_moments(
+    clip_name: str,
+    duration: float,
+    transcript_info: dict,
+    candidate_windows: list,
+    visual_telemetry: list,
+    title: str,
+    ffmpeg: str = "",
+    clip_path: str = "",
+    edit_mode: str = "full_story",
+) -> list:
+    """
+    Map-Reduce Semantic Step, Tip & Humor Analyzer:
+      1. If GEMINI_API_KEY is available, watch+hear end-to-end with gemini-2.5-flash.
+      2. If speech exists: group spoken clauses into <=4 chronological chapters (12 clauses each)
+         and ask ollama:qwen3:4b to tag every meaningful moment across EVERY chapter as:
+         HOOK | RECIPE_STEP | TIP_OR_SECRET | FUNNY_JOKE | REACTION_REVEAL | BORING_GAP.
+      3. Keep ALL non-BORING_GAP recipe steps, chef tips, funny jokes & reactions (respecting
+         edit_mode depth: quick_reel<=8, full_story<=16, chaptered_long<=24) with exact spoken words.
+    """
+    if ffmpeg and clip_path and os.environ.get("GEMINI_API_KEY"):
+        gem_clips = _understand_full_video_gemini(ffmpeg, clip_path, duration, title)
+        if gem_clips:
+            all_words = transcript_info.get("words") or []
+            for g in gem_clips:
+                st, en = g["startSec"], g["endSec"]
+                g["wordTimings"] = [
+                    {
+                        "word": w["word"],
+                        "relStart": round(max(0.0, float(w["start"]) - st), 3),
+                        "relEnd": round(max(0.05, float(w["end"]) - st), 3),
+                    }
+                    for w in all_words if float(w["end"]) >= st and float(w["start"]) <= en
+                ]
+            return gem_clips
+
+    mode_key = (edit_mode or "full_story").strip().lower()
+    max_items = 8 if mode_key == "quick_reel" else (24 if mode_key == "chaptered_long" else 16)
+    has_speech = transcript_info.get("hasSpeech") and len(transcript_info.get("segments", [])) > 0
+    bad_placeholders = ("cleaned exact spoken", "3-8 words", "4-7 word", "real cooking step", "accurate 3-8 word", "vivid ", "<")
+
+    if has_speech:
+        raw_segs = [s for s in transcript_info["segments"] if len(s.get("text", "").split()) >= 4] or transcript_info["segments"]
+        all_words = transcript_info.get("words") or []
+        # Map step: break clauses into sequential chapters of <=12 clauses (max 4 chapters)
+        chapter_size = max(8, (len(raw_segs) + 3) // 4) if len(raw_segs) > 14 else len(raw_segs)
+        chapters = [raw_segs[i:i + chapter_size] for i in range(0, len(raw_segs), chapter_size)][:4]
+
+        sys_msg = (
+            "You are an expert Culinary Story & Comedy Video Editor.\n"
+            "For each spoken clause in this video chapter, classify its `stage` as ONE OF:\n"
+            "  HOOK (opening premise), RECIPE_STEP (prep/cooking action), TIP_OR_SECRET (technique/warning),\n"
+            "  FUNNY_JOKE (humor, banter, witty remark, laugh), REACTION_REVEAL (taste/final visual joy),\n"
+            "  or BORING_GAP (empty greeting, mic check, walking without cooking value).\n"
+            "Rules:\n"
+            "1. Keep ALL RECIPE_STEP, TIP_OR_SECRET, FUNNY_JOKE, REACTION_REVEAL, and HOOK items! Only drop BORING_GAP.\n"
+            "2. Fix obvious phonetic Whisper typos (e.g. 'your guy'->'pure ghee') while keeping jokes & exact spoken personality authentic!\n"
+            "3. Return ONLY valid JSON: "
+            "{\"clips\":[{\"idx\":0,\"stage\":\"FUNNY_JOKE\",\"caption\":\"Clean concise 4-9 word subtitle\",\"reason\":\"why kept\"}]}"
+        )
+        compact_vis = [
+            {"t": visual_telemetry[i]["t"], "pal": visual_telemetry[i].get("palette", ""), "face": visual_telemetry[i].get("hasFace", False), "smile": visual_telemetry[i].get("hasSmile", False), "pan": visual_telemetry[i].get("hasRoundPan", False)}
+            for i in range(len(visual_telemetry))
+        ]
+
+        reduced_clips = []
+        for ch_idx, ch_segs in enumerate(chapters):
+            compact_ch = [
+                {
+                    "idx": j,
+                    "t": f"{s['start']}-{s['end']}s",
+                    "energy": s.get("excitementScore", 0.6),
+                    "humorCue": bool(s.get("humorCue", False)),
+                    "text": s["text"],
+                }
+                for j, s in enumerate(ch_segs)
+            ]
+            user_msg = (
+                f"Video: {clip_name} ({round(duration,1)}s) | Chapter {ch_idx + 1}/{len(chapters)} | Title: {title}\n"
+                f"Clauses: {json.dumps(compact_ch)}\n"
+                f"Visuals: {json.dumps(compact_vis[:6])}"
+            )
+            ch_parsed_ok = False
+            try:
+                payload = {
+                    "model": "qwen3:4b",
+                    "think": False,
+                    "format": "json",
+                    "stream": False,
+                    "keep_alive": "15m",
+                    "options": {"num_predict": 560, "num_ctx": 4096, "temperature": 0.25},
+                    "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+                }
+                req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
+                resp = json.loads(urllib.request.urlopen(req, timeout=28.0).read().decode("utf-8"))
+                raw = re.sub(r"<think>.*?</think>", "", resp.get("message", {}).get("content", ""), flags=re.DOTALL).strip()
+                m = re.search(r"\{.*\}", raw, re.DOTALL)
+                if m:
+                    parsed = json.loads(m.group(0))
+                    c_out = parsed.get("clips") or []
+                    non_boring = [c for c in c_out if str(c.get("stage", "")).upper() != "BORING_GAP"]
+                    picks = non_boring if non_boring else c_out
+                    for c in picks:
+                        idx_j = int(c.get("idx", -1)) if str(c.get("idx", "")).isdigit() else -1
+                        if 0 <= idx_j < len(ch_segs):
+                            src_s = ch_segs[idx_j]
+                            st = max(0.0, float(src_s["start"]))
+                            en = min(duration, max(st + 1.9, float(src_s["end"])))
+                            cap = str(c.get("caption", src_s["text"])).strip()
+                            if cap and not any(bp in cap.lower() for bp in bad_placeholders):
+                                clip_words = [
+                                    {"word": w["word"], "relStart": round(max(0.0, float(w["start"]) - st), 3), "relEnd": round(max(0.05, float(w["end"]) - st), 3)}
+                                    for w in all_words if float(w["end"]) >= st and float(w["start"]) <= en
+                                ]
+                                reduced_clips.append({
+                                    "startSec": round(st, 2),
+                                    "endSec": round(en, 2),
+                                    "stage": str(c.get("stage", "FUNNY_JOKE" if src_s.get("humorCue") else "RECIPE_STEP")).upper(),
+                                    "caption": cap[:72],
+                                    "wordTimings": clip_words,
+                                    "excitementScore": float(src_s.get("excitementScore", 0.65)),
+                                    "fromTranscript": True,
+                                    "reason": str(c.get("reason", ""))[:80],
+                                })
+                                ch_parsed_ok = True
+            except Exception:
+                pass
+
+            if not ch_parsed_ok:
+                # Deterministic chapter coverage: keep top excited + humorous + informative clauses from this chapter
+                ranked_ch = sorted(ch_segs, key=lambda x: (1.0 if x.get("humorCue") else 0.0) + float(x.get("excitementScore", 0.5)) + min(0.5, len(x.get("text", "").split()) * 0.04), reverse=True)
+                keep_per_ch = max(2, max_items // max(1, len(chapters)))
+                kept_ch = sorted(ranked_ch[:keep_per_ch], key=lambda x: x["start"])
+                for s in kept_ch:
+                    st = max(0.0, float(s["start"]))
+                    en = min(duration, max(st + 1.9, float(s["end"])))
+                    clip_words = [
+                        {"word": w["word"], "relStart": round(max(0.0, float(w["start"]) - st), 3), "relEnd": round(max(0.05, float(w["end"]) - st), 3)}
+                        for w in all_words if float(w["end"]) >= st and float(w["start"]) <= en
+                    ]
+                    reduced_clips.append({
+                        "startSec": round(st, 2),
+                        "endSec": round(en, 2),
+                        "stage": "FUNNY_JOKE" if s.get("humorCue") else "RECIPE_STEP",
+                        "caption": s["text"][:72],
+                        "wordTimings": clip_words,
+                        "excitementScore": float(s.get("excitementScore", 0.6)),
+                        "fromTranscript": True,
+                        "reason": "Chapter step / humor coverage",
+                    })
+
+        # Deduplicate overlapping timestamps & preserve chronological progression up to max_items
+        reduced_clips.sort(key=lambda x: x["startSec"])
+        deduped = []
+        for item in reduced_clips:
+            if deduped and item["startSec"] < deduped[-1]["endSec"] - 0.25:
+                continue
+            deduped.append(item)
+        if len(deduped) > max_items:
+            # Always keep humor jokes + hook + final reveal + evenly spaced steps
+            priority_idx = sorted(
+                range(len(deduped)),
+                key=lambda k: (1.2 if deduped[k]["stage"] in ("FUNNY_JOKE", "REACTION_REVEAL", "HOOK") else 0.7 if deduped[k]["stage"] == "TIP_OR_SECRET" else 0.4) + float(deduped[k].get("excitementScore", 0.5)),
+                reverse=True,
+            )[:max_items]
+            deduped = [deduped[k] for k in sorted(priority_idx)]
+        if deduped:
+            return deduped
+
+    try:
+        sys_msg = (
+            "You are an AI Cooking Video Director writing UNIQUE, vivid Reels captions for silent video segments.\n"
+            "Focus on real cooking steps (prep, pan action, simmering, plating) and smile/reaction shots.\n"
+            "Output ONLY valid JSON matching: "
+            "{\"summary\":\"<one sentence>\",\"clips\":[{\"index\":0,\"stage\":\"RECIPE_STEP\",\"caption\":\"<vivid 4-7 word visual caption>\"}]}"
+        )
+        user_msg = (
+            f"Video: {clip_name} ({round(duration,1)}s) | Title: {title}\n"
+            f"Windows: {json.dumps([{'index': i, 'stage': w['stage'], 'startSec': w['startSec'], 'endSec': w['endSec'], 'motion': w['motionScore'], 'cue': w['visualCue'], 'visual': visual_telemetry[i] if i < len(visual_telemetry) else {}} for i, w in enumerate(candidate_windows)])}"
+        )
+        payload = {
+            "model": "qwen3:4b",
+            "think": False,
+            "format": "json",
+            "stream": False,
+            "keep_alive": "15m",
+            "options": {"num_predict": 480, "num_ctx": 3584, "temperature": 0.25},
+            "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+        }
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
+        resp = json.loads(urllib.request.urlopen(req, timeout=28.0).read().decode("utf-8"))
+        raw = re.sub(r"<think>.*?</think>", "", resp.get("message", {}).get("content", ""), flags=re.DOTALL).strip()
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        if m:
+            parsed = json.loads(m.group(0))
+            clips_out = parsed.get("clips") or []
+            if clips_out:
+                updated, cap_map, stage_map = [], {}, {}
+                for c in clips_out:
+                    if "index" in c:
+                        cap = str(c.get("caption", "")).strip()
+                        if cap and not any(bp in cap.lower() for bp in bad_placeholders):
+                            idx_i = int(c["index"])
+                            cap_map[idx_i] = cap
+                            stage_map[idx_i] = str(c.get("stage", candidate_windows[idx_i]["stage"] if idx_i < len(candidate_windows) else "RECIPE_STEP"))
+                if cap_map:
+                    for i, w in enumerate(candidate_windows):
+                        updated.append({
+                            "startSec": w["startSec"],
+                            "endSec": w["endSec"],
+                            "stage": stage_map.get(i, w["stage"]),
+                            "caption": (cap_map.get(i) or w["visualCue"])[:72],
+                            "fromTranscript": False,
+                            "reason": parsed.get("summary", ""),
+                        })
+                    return updated
+    except Exception:
+        pass
+    return []
+
