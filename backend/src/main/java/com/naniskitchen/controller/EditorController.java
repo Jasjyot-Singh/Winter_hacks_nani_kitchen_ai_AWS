@@ -293,3 +293,308 @@ public class EditorController {
         boolean addCaptions = Boolean.parseBoolean(String.valueOf(body.getOrDefault("addCaptions", true)));
         String title = String.valueOf(body.getOrDefault("title", "Nani's Kitchen Special"));
         String prompt = String.valueOf(body.getOrDefault("prompt", ""));
+
+        Map<String, Object> config = buildConfigFromMap(body, format, addCaptions, title);
+        return runMergeEditInternal(clipIds, customCaptions, prompt, config);
+    }
+
+    @GetMapping("/ai-history")
+    public ResponseEntity<List<Map<String, String>>> getEditorHistory() {
+        return ResponseEntity.ok(store.editorChatHistory);
+    }
+
+    @DeleteMapping("/ai-history")
+    public ResponseEntity<Map<String, Object>> clearEditorHistory() {
+        store.editorChatHistory.clear();
+        store.editorChatHistory.add(new LinkedHashMap<>(Map.of(
+                "sender", "ai",
+                "text", "Namaste Nani! Fresh Video Editor session started. Tell me what video look you want or ask for suggestions!"
+        )));
+        return ResponseEntity.ok(Map.of("status", "CLEARED"));
+    }
+
+    @PostMapping("/ai-command")
+    public ResponseEntity<Map<String, Object>> handleAiCommand(@RequestBody Map<String, Object> body) throws Exception {
+        String command = String.valueOf(body.getOrDefault("command", "")).trim();
+        if (command.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Command cannot be empty"));
+        }
+
+        if (clipDb.isEmpty()) {
+            loadSamplesIntoDb();
+        }
+
+        @SuppressWarnings("unchecked")
+        List<String> requestedClipIds = (List<String>) body.getOrDefault("clipIds", List.of());
+        @SuppressWarnings("unchecked")
+        List<String> customCaptions = (List<String>) body.getOrDefault("customCaptions", List.of());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> currentConfig = body.get("currentConfig") instanceof Map<?, ?> m
+                ? new LinkedHashMap<>((Map<String, Object>) m)
+                : new LinkedHashMap<>();
+
+        List<Map<String, Object>> availableClips = new ArrayList<>();
+        for (Map<String, Object> c : clipDb) {
+            availableClips.add(Map.of(
+                    "id", String.valueOf(c.get("clipId")),
+                    "title", String.valueOf(c.get("title"))
+            ));
+        }
+
+        Map<String, Object> agentPayload = new LinkedHashMap<>();
+        agentPayload.put("domain", "video_editor");
+        agentPayload.put("message", command);
+        agentPayload.put("history", store.editorChatHistory);
+        agentPayload.put("availableClips", availableClips);
+        agentPayload.put("currentConfig", currentConfig);
+        agentPayload.put("selectedClipIds", requestedClipIds);
+
+        Map<String, Object> parsedResult = agentClient.invokeAgent(agentPayload);
+        String providerUsed = String.valueOf(parsedResult.getOrDefault("providerUsed", "local_fallback"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> appliedConfig = parsedResult.get("appliedConfig") instanceof Map<?, ?> ac
+                ? new LinkedHashMap<>((Map<String, Object>) ac)
+                : buildConfigFromMap(currentConfig, "VERTICAL_9_16", true, "Nani's Kitchen Special");
+
+        List<String> finalClipIds = new ArrayList<>();
+        if (parsedResult.get("selectedClipIds") instanceof List<?> sc && !sc.isEmpty()) {
+            for (Object o : sc) finalClipIds.add(String.valueOf(o));
+        } else if (requestedClipIds != null && !requestedClipIds.isEmpty()) {
+            finalClipIds.addAll(requestedClipIds);
+        } else {
+            for (int i = 0; i < Math.min(3, clipDb.size()); i++) {
+                finalClipIds.add(String.valueOf(clipDb.get(i).get("clipId")));
+            }
+        }
+
+        boolean shouldExecute = Boolean.TRUE.equals(parsedResult.get("shouldExecuteEdit"));
+        String reply = String.valueOf(parsedResult.getOrDefault("reply",
+                "Done, Nani! I updated your video settings."));
+
+        Map<String, Object> editedResult = null;
+        if (shouldExecute && !finalClipIds.isEmpty()) {
+            ResponseEntity<Map<String, Object>> editResp = runMergeEditInternal(
+                    finalClipIds, customCaptions, command, appliedConfig);
+            if (editResp.getStatusCode().is2xxSuccessful()) {
+                editedResult = editResp.getBody();
+            } else {
+                reply = "Sorry Nani, the video render hit a hiccup. Please try again with fewer clips.";
+            }
+        }
+
+        store.editorChatHistory.add(Map.of("sender", "user", "text", command));
+        store.editorChatHistory.add(Map.of("sender", "ai", "text", reply));
+        if (store.editorChatHistory.size() > 30) {
+            store.editorChatHistory.subList(0, store.editorChatHistory.size() - 30).clear();
+        }
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("reply", reply);
+        resp.put("providerUsed", providerUsed);
+        resp.put("shouldExecuteEdit", shouldExecute);
+        resp.put("appliedConfig", appliedConfig);
+        resp.put("selectedClipIds", shouldExecute ? finalClipIds : requestedClipIds);
+        if (editedResult != null) {
+            resp.put("editedResult", editedResult);
+        }
+        return ResponseEntity.ok(resp);
+    }
+
+    private Map<String, Object> buildConfigFromMap(Map<String, Object> src, String format, boolean addCaptions, String title) {
+        Map<String, Object> cfg = new LinkedHashMap<>();
+        if (src.get("stylePreset") != null) cfg.put("stylePreset", String.valueOf(src.get("stylePreset")));
+        cfg.put("captionStyle", String.valueOf(src.getOrDefault("captionStyle", "auto")));
+        cfg.put("captionAnimation", String.valueOf(src.getOrDefault("captionAnimation", "auto")));
+        cfg.put("captionColor", String.valueOf(src.getOrDefault("captionColor", "")));
+        cfg.put("captionHighlightColor", String.valueOf(src.getOrDefault("captionHighlightColor", "")));
+        cfg.put("captionBgColor", String.valueOf(src.getOrDefault("captionBgColor", "")));
+        cfg.put("captionFontSize", String.valueOf(src.getOrDefault("captionFontSize", "medium")));
+        cfg.put("captionPosition", String.valueOf(src.getOrDefault("captionPosition", "bottom")));
+        cfg.put("musicTrack", String.valueOf(src.getOrDefault("musicTrack", "auto")));
+        cfg.put("colorLook", String.valueOf(src.getOrDefault("colorLook", "auto")));
+        cfg.put("transition", String.valueOf(src.getOrDefault("transition", "auto")));
+        cfg.put("clipDuration", Double.parseDouble(String.valueOf(src.getOrDefault("clipDuration", 3.0))));
+        cfg.put("speed", Double.parseDouble(String.valueOf(src.getOrDefault("speed", 1.0))));
+        cfg.put("showStepBadges", Boolean.parseBoolean(String.valueOf(src.getOrDefault("showStepBadges", true))));
+        cfg.put("showOutro", Boolean.parseBoolean(String.valueOf(src.getOrDefault("showOutro", true))));
+        cfg.put("smartSequence", Boolean.parseBoolean(String.valueOf(src.getOrDefault("smartSequence", true))));
+        cfg.put("editMode", String.valueOf(src.getOrDefault("editMode", "full_story")));
+        if (src.get("targetDurationSec") != null) cfg.put("targetDurationSec", src.get("targetDurationSec"));
+        // New AI-editor options ("auto" lets the video-vibe analysis decide)
+        cfg.put("vfxLevel", String.valueOf(src.getOrDefault("vfxLevel", "auto")));
+        cfg.put("particles", String.valueOf(src.getOrDefault("particles", "auto")));
+        cfg.put("captionFont", String.valueOf(src.getOrDefault("captionFont", "auto")));
+        cfg.put("language", String.valueOf(src.getOrDefault("language", "en")));
+        // Options set through the AI Video Director chat (hook/CTA wording, fonts, stickers, jump cuts)
+        for (String k : List.of("hookHeadline", "ctaText", "titleFont", "catchLevel", "introText", "speechLanguage")) {
+            if (src.get(k) != null && !String.valueOf(src.get(k)).isBlank()) cfg.put(k, String.valueOf(src.get(k)));
+        }
+        for (String k : List.of("stickers", "jumpCuts", "onlyMainVoice", "autoRecipe")) {
+            if (src.get(k) != null) cfg.put(k, Boolean.parseBoolean(String.valueOf(src.get(k))));
+        }
+        // Content instructions from the AI Video Director chat (what to trim / include / remove)
+        if (src.get("editorNotes") != null && !String.valueOf(src.get("editorNotes")).isBlank()) cfg.put("editorNotes", String.valueOf(src.get("editorNotes")));
+        if (src.get("mustInclude") instanceof List<?> mi && !mi.isEmpty()) cfg.put("mustInclude", mi);
+        if (src.get("maxShotSec") != null) {
+            try { cfg.put("maxShotSec", Double.parseDouble(String.valueOf(src.get("maxShotSec")))); } catch (NumberFormatException ignored) { }
+        }
+        if (src.get("targetRecipe") != null) cfg.put("targetRecipe", String.valueOf(src.get("targetRecipe")));
+        if (src.get("recipeIndex") != null) cfg.put("recipeIndex", src.get("recipeIndex"));
+        cfg.put("addCaptions", addCaptions);
+        cfg.put("format", format);
+        cfg.put("title", title);
+        return cfg;
+    }
+
+    private ResponseEntity<Map<String, Object>> runMergeEditInternal(
+            List<String> clipIds,
+            List<String> customCaptions,
+            String prompt,
+            Map<String, Object> config) throws Exception {
+
+        String format = String.valueOf(config.getOrDefault("format", "VERTICAL_9_16"));
+        boolean addCaptions = Boolean.parseBoolean(String.valueOf(config.getOrDefault("addCaptions", true)));
+        String title = String.valueOf(config.getOrDefault("title", "Nani's Kitchen Special"));
+
+        List<String> inputPaths = new ArrayList<>();
+        for (String id : clipIds) {
+            if (inputPaths.size() >= MAX_CLIPS_PER_EDIT) break;
+            clipDb.stream()
+                    .filter(c -> id.equals(c.get("clipId")))
+                    .findFirst()
+                    .ifPresent(c -> inputPaths.add(clipsDir.resolve(String.valueOf(c.get("filename"))).toString()));
+        }
+
+        if (inputPaths.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "No valid clips selected"));
+        }
+
+        if (!RENDER_LOCK.tryAcquire(90, TimeUnit.SECONDS)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(Map.of("error", "Another AI video edit is rendering right now. Please try again in a few seconds."));
+        }
+
+        String outFilename = "edited_" + System.currentTimeMillis() + ".mp4";
+        String outPath = editedDir.resolve(outFilename).toString();
+        String logs;
+        int exit;
+        try {
+            String customCapsB64 = Base64.getEncoder().encodeToString(
+                    mapper.writeValueAsString(customCaptions).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String configB64 = Base64.getEncoder().encodeToString(
+                    mapper.writeValueAsString(config).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+            List<String> cmd = new ArrayList<>(List.of(
+                    appPaths.pythonBin(), appPaths.workerScript("edit_multi_clips.py"),
+                    "--output", outPath,
+                    "--format", format,
+                    "--captions", String.valueOf(addCaptions),
+                    "--title", title,
+                    "--prompt", prompt == null ? "" : prompt,
+                    "--custom-captions-b64", customCapsB64,
+                    "--config-b64", configB64,
+                    "--clips"
+            ));
+            cmd.addAll(inputPaths);
+
+            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            logs = new String(p.getInputStream().readAllBytes());
+            exit = p.waitFor();
+        } finally {
+            RENDER_LOCK.release();
+        }
+
+        if (exit != 0 || !Files.exists(Paths.get(outPath))) {
+            // Put the real cause (the traceback's last line) first, so the app's one-line error message is useful.
+            String reason = "";
+            String[] lines = logs.split("\\r?\\n");
+            for (int i = lines.length - 1; i >= 0; i--) {
+                String l = lines[i].trim();
+                if (!l.isEmpty() && !l.startsWith("[") && !l.startsWith("File ")) { reason = l; break; }
+            }
+            if (reason.length() > 300) reason = reason.substring(0, 300);
+            System.err.println("[editor] video edit failed (exit " + exit + "): " + reason + "\n" + logs);
+            return ResponseEntity.internalServerError().body(Map.of(
+                    "error", reason.isEmpty() ? "Video edit failed" : "Video edit failed: " + reason, "logs", logs));
+        }
+
+        recordEdited(outFilename, title);
+
+        List<?> aiSegments = List.of();
+        List<?> transcripts = List.of();
+        String styleApplied = "Crisp Reels Pop";
+        Map<?, ?> appliedConfig = config;
+        Map<?, ?> editingPlan = Map.of();
+        Map<?, ?> qaReport = Map.of();
+        Map<?, ?> activeTools = Map.of();
+        Map<?, ?> remotionSpec = Map.of();
+        Map<?, ?> storyVerification = Map.of();
+        Map<?, ?> videoUnderstanding = Map.of();
+        Map<?, ?> stylePlan = Map.of();
+        Map<?, ?> captionSync = Map.of();
+        Map<?, ?> timings = Map.of();
+        Map<?, ?> recipeFromVideo = Map.of();
+        for (String line : logs.split("\r?\n")) {
+            if (line.startsWith("AI_SUMMARY:")) {
+                Map<?, ?> parsed = mapper.readValue(line.substring("AI_SUMMARY:".length()), Map.class);
+                Object segs = parsed.get("segments");
+                if (segs instanceof List<?> list) aiSegments = list;
+                Object trs = parsed.get("transcripts");
+                if (trs instanceof List<?> tlist) transcripts = tlist;
+                if (parsed.get("styleApplied") != null) styleApplied = String.valueOf(parsed.get("styleApplied"));
+                if (parsed.get("appliedConfig") instanceof Map<?, ?> ac) appliedConfig = ac;
+                if (parsed.get("editingPlan") instanceof Map<?, ?> ep) editingPlan = ep;
+                if (parsed.get("qaReport") instanceof Map<?, ?> qa) qaReport = qa;
+                if (parsed.get("activeTools") instanceof Map<?, ?> at) activeTools = at;
+                if (parsed.get("remotionSpec") instanceof Map<?, ?> rs) remotionSpec = rs;
+                if (parsed.get("storyVerification") instanceof Map<?, ?> sv) storyVerification = sv;
+                if (parsed.get("videoUnderstanding") instanceof Map<?, ?> vu) videoUnderstanding = vu;
+                if (parsed.get("stylePlan") instanceof Map<?, ?> sp) stylePlan = sp;
+                if (parsed.get("captionSync") instanceof Map<?, ?> cs) captionSync = cs;
+                if (parsed.get("timings") instanceof Map<?, ?> tm) timings = tm;
+                if (parsed.get("recipeFromVideo") instanceof Map<?, ?> rv) recipeFromVideo = rv;
+            }
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "COMPLETED");
+        out.put("format", format);
+        out.put("clipCount", inputPaths.size());
+        out.put("title", title);
+        out.put("styleApplied", styleApplied);
+        out.put("appliedConfig", appliedConfig);
+        out.put("editingPlan", editingPlan);
+        out.put("qaReport", qaReport);
+        out.put("activeTools", activeTools);
+        out.put("remotionSpec", remotionSpec);
+        out.put("storyVerification", storyVerification);
+        out.put("videoUnderstanding", videoUnderstanding);
+        out.put("stylePlan", stylePlan);
+        out.put("captionSync", captionSync);
+        out.put("timings", timings);
+        out.put("editedVideoUrl", appPaths.publicUrl("/api/v1/editor/media/" + outFilename));
+        out.put("filename", outFilename);
+        String editedS3Key = "edited/" + outFilename;
+        if (s3Service.isEnabled()) {
+            s3Service.mirrorFileAsync(Paths.get(outPath), editedS3Key, "video/mp4");
+            out.put("s3Key", editedS3Key);
+            out.put("s3Uri", s3Service.toS3Uri(editedS3Key));
+            s3Service.presignGetUrl(editedS3Key, Duration.ofHours(1))
+                    .ifPresent(url -> out.put("s3PresignedUrl", url));
+        }
+        out.put("aiSegments", aiSegments);
+        out.put("transcripts", transcripts);
+        out.put("recipeFromVideo", recipeFromVideo);
+        out.put("recipesSaved", autoSaveRecipes(transcripts, videoUnderstanding, recipeFromVideo));
+        String watchUrl = out.containsKey("s3PresignedUrl")
+                ? String.valueOf(out.get("s3PresignedUrl"))
+                : String.valueOf(out.get("editedVideoUrl"));
+        snsService.publishAlertAsync(
+                "Reel Ready: " + title,
+                "Nani's Kitchen AI finished rendering \"" + title + "\" (" + inputPaths.size()
+                        + " clips, style: " + styleApplied + "). Watch: " + watchUrl
+        );
+        return ResponseEntity.ok(out);
+    }
+}
