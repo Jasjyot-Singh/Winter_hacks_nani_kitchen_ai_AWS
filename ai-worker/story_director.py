@@ -555,3 +555,560 @@ def _expand_visual_action_bounds_and_verify(
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     gray_frames.append(None)
+                    bgr_frames.append(None)
+                else:
+                    gray_frames.append(cv2.cvtColor(cv2.resize(frame, (160, 90)), cv2.COLOR_BGR2GRAY).astype(np.float32))
+                    bgr_frames.append(cv2.resize(frame, (220, 140)))
+
+            # Compute frame-to-frame motion & scene-cut jumps
+            diffs = [0.0]
+            for k in range(1, len(gray_frames)):
+                if gray_frames[k] is not None and gray_frames[k - 1] is not None:
+                    diffs.append(float(np.mean(np.abs(gray_frames[k] - gray_frames[k - 1]))))
+                else:
+                    diffs.append(0.0)
+
+            shot_start = scan_s
+            shot_end = scan_e
+            # Detect hard camera cut boundaries so extension never leaks into another angle
+            for k, ts in enumerate(ts_list):
+                if diffs[k] > 28.0:
+                    if ts < st0:
+                        shot_start = max(shot_start, ts + 0.15)
+                    elif ts > en0 + 0.3:
+                        shot_end = min(shot_end, ts - 0.15)
+                        break
+
+            # Pre-roll: pull back 0.75s-1.35s before speech if active motion starts early inside same shot
+            pre_roll = 0.75
+            for k, ts in enumerate(ts_list):
+                if shot_start <= ts < st0 and diffs[k] >= 4.0:
+                    pre_roll = min(1.45, max(pre_roll, st0 - ts + 0.30))
+                    break
+            adj_st = round(max(prev_limit, shot_start, st0 - pre_roll), 2)
+
+            # Post-roll L-cut action tail: extend through active motion + 1.05s calm visual hold
+            tail_end = min(shot_end, next_limit, en0 + 1.05)
+            last_active_t = en0
+            for k, ts in enumerate(ts_list):
+                if en0 <= ts <= min(shot_end, next_limit, en0 + 3.8):
+                    if diffs[k] >= 3.4:
+                        last_active_t = ts
+            if last_active_t > en0:
+                tail_end = min(shot_end, next_limit, last_active_t + 1.05)
+
+            # Enforce comfortable human-readable clip floor (>= 3.4s when within current camera shot)
+            min_target_end = min(shot_end, next_limit, adj_st + 3.45)
+            adj_en = round(max(tail_end, min_target_end, adj_st + 1.8), 2)
+            # Keep single clip within natural bounds, but never cut off the spoken words themselves
+            max_len = max(11.0, (en0 - adj_st) + 0.6)
+            if adj_en - adj_st > max_len:
+                adj_en = round(adj_st + max_len, 2)
+
+            # Compute horizontal ROI center (0.18..0.82) using Farneback motion / skin / face tracking
+            roi_weights = []
+            for k in range(1, len(bgr_frames)):
+                if gray_frames[k] is not None and gray_frames[k - 1] is not None and bgr_frames[k] is not None:
+                    flow = cv2.calcOpticalFlowFarneback(gray_frames[k - 1], gray_frames[k], None, 0.5, 2, 11, 2, 5, 1.1, 0)
+                    mag = np.sqrt(flow[..., 0] ** 2 + flow[..., 1] ** 2)
+                    ycrcb = cv2.cvtColor(cv2.resize(bgr_frames[k], (160, 90)), cv2.COLOR_BGR2YCrCb)
+                    skin_m = ((ycrcb[..., 1] >= 133) & (ycrcb[..., 1] <= 173) & (ycrcb[..., 2] >= 77) & (ycrcb[..., 2] <= 127)).astype(np.float32)
+                    salience = mag * (1.0 + 1.5 * skin_m)
+                    salience[salience < np.percentile(salience, 65)] = 0.0
+                    tot = float(np.sum(salience))
+                    if tot > 1.0:
+                        xs = np.linspace(0.0, 1.0, salience.shape[1], dtype=np.float32)[None, :]
+                        roi_weights.append(float(np.sum(salience * xs) / tot))
+            roi_x = round(max(0.20, min(0.80, float(np.median(roi_weights)) if roi_weights else 0.50)), 3)
+
+            row["startSec"] = adj_st
+            row["endSec"] = adj_en
+            row["roiX"] = roi_x
+            row["scanMinSec"] = round(max(prev_limit, shot_start), 2)
+            row["scanMaxSec"] = round(min(next_limit, shot_end), 2)
+
+            # Save intermediate frame buffers for both 3fps mini-video critic & fallback strip
+            valid_indices = [k for k, bf in enumerate(bgr_frames) if bf is not None]
+            if valid_indices and len(strips_b64) < 12:
+                picks = [
+                    valid_indices[0],
+                    valid_indices[min(len(valid_indices) - 1, max(0, int(len(valid_indices) * 0.30)))],
+                    valid_indices[min(len(valid_indices) - 1, max(0, int(len(valid_indices) * 0.65)))],
+                    valid_indices[-1],
+                ]
+                tiles = []
+                for pk in picks:
+                    tile = bgr_frames[pk].copy()
+                    cv2.rectangle(tile, (0, 0), (130, 22), (15, 23, 42), -1)
+                    cv2.putText(tile, f"#{idx} t={ts_list[pk]:.1f}s", (5, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 210, 80), 1, cv2.LINE_AA)
+                    tiles.append(tile)
+                strip = np.hstack(tiles)
+                ok_enc, buf = cv2.imencode(".jpg", strip, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+                if ok_enc:
+                    strips_b64.append(base64.b64encode(buf.tobytes()).decode("ascii"))
+                    critic_specs.append({
+                        "idx": idx,
+                        "stage": row.get("stage", "RECIPE_STEP"),
+                        "caption": row.get("caption", ""),
+                        "spoken": row.get("text", ""),
+                        "currentStartSec": adj_st,
+                        "currentEndSec": adj_en,
+                        "scanMinSec": row["scanMinSec"],
+                        "scanMaxSec": row["scanMaxSec"],
+                    })
+                    row["_vidFrames"] = [
+                        (ts_list[k], bgr_frames[k])
+                        for k in valid_indices if (ts_list[k] >= row["scanMinSec"] and ts_list[k] <= row["scanMaxSec"])
+                    ]
+    finally:
+        cap.release()
+
+    # Build tiny 3fps composite preview MP4 (~250KB) so Multimodal Visual Critic watches real motion across all clips
+    inline_video_b64 = None
+    try:
+        prev_path = os.path.join(tempfile.gettempdir(), f"nani_vcritic_{int(time.time()*1000)}.mp4")
+        writer = cv2.VideoWriter(prev_path, cv2.VideoWriter_fourcc(*"mp4v"), 3.0, (220, 140))
+        if writer.isOpened():
+            frame_count = 0
+            for idx, row in enumerate(merged_rows):
+                for ts_f, bgr_f in (row.pop("_vidFrames", None) or []):
+                    fr = bgr_f.copy()
+                    cv2.rectangle(fr, (0, 0), (150, 22), (15, 23, 42), -1)
+                    cv2.putText(fr, f"#{idx} t={ts_f:.1f}s", (5, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 210, 80), 1, cv2.LINE_AA)
+                    writer.write(fr)
+                    frame_count += 1
+            writer.release()
+            if frame_count >= 6 and os.path.exists(prev_path) and 1500 < os.path.getsize(prev_path) < 3_500_000:
+                with open(prev_path, "rb") as vf:
+                    inline_video_b64 = base64.b64encode(vf.read()).decode("ascii")
+        if os.path.exists(prev_path):
+            os.remove(prev_path)
+    except Exception:
+        for row in merged_rows:
+            row.pop("_vidFrames", None)
+
+    # Multimodal Visual Critic: watches continuous 3fps composite preview (falls back cleanly to 1x4 JPEG strips)
+    if (inline_video_b64 or strips_b64) and os.environ.get("GEMINI_API_KEY"):
+        vis_sys = (
+            "You are a Multimodal Film Editor & Visual Continuity Critic.\n"
+            "You are watching the 3fps continuous preview clips (#0, #1, ...) with burned-in `t=...s` timestamps.\n"
+            "For EACH clip, verify:\n"
+            "1. Does the viewer see the full physical action from pickup/reach to pan drop/settle with calm breathing room (>=3.4s)?\n"
+            "2. If action starts slightly before `currentStartSec` or finishes after `currentEndSec`, adjust `startSec` and `endSec` inside [scanMinSec, scanMaxSec].\n"
+            "Return ONLY valid JSON:\n"
+            "{\"visualCompletenessScore\":9,\"summary\":\"short visual pacing check\",\"clips\":[{\"idx\":0,\"startSec\":24.9,\"endSec\":31.5,\"visualVerdict\":\"Complete dish intro and gnocchi point\"}]}"
+        )
+        vis_user = f"Title: {title}\nCLIP VISUAL WINDOWS:\n{json.dumps(critic_specs)}"
+        vis_json, vis_src = _call_story_llm_json(
+            vis_sys, vis_user,
+            inline_images=strips_b64,
+            inline_video_b64=inline_video_b64,
+        )
+        visual_meta["miniVideoCriticUsed"] = bool(inline_video_b64 and vis_src.startswith("gemini:"))
+        if vis_json and vis_src.startswith("gemini:"):
+            visual_meta["visualCriticUsed"] = True
+            visual_meta["visualCompletenessScore"] = int(vis_json.get("visualCompletenessScore", 8))
+            visual_meta["visualNotes"] = str(vis_json.get("summary", visual_meta["visualNotes"]))[:160]
+            for c_adj in (vis_json.get("clips") or []):
+                ci = c_adj.get("idx")
+                if isinstance(ci, int) and 0 <= ci < len(merged_rows):
+                    r = merged_rows[ci]
+                    prev_lim = (float(merged_rows[ci - 1]["endSec"]) + 0.14) if ci > 0 else 0.0
+                    next_lim = (float(merged_rows[ci + 1]["startSec"]) - 0.14) if ci + 1 < len(merged_rows) else duration
+                    s_min = max(prev_lim, float(r.get("scanMinSec", r["startSec"])))
+                    s_max = min(next_lim, float(r.get("scanMaxSec", r["endSec"])))
+                    try:
+                        ns = float(c_adj.get("startSec", r["startSec"]))
+                        ne = float(c_adj.get("endSec", r["endSec"]))
+                        ns = round(max(s_min, min(r["startSec"] + 0.3, ns)), 2)
+                        ne = round(min(s_max, max(ns + 3.0, min(ns + 10.8, ne))), 2)
+                        # Never let the visual critic clip the spoken words of this clip
+                        r_words = r.get("words") or []
+                        if r_words:
+                            ns = round(min(ns, float(r_words[0]["start"]) - 0.12), 2)
+                            ne = round(max(ne, min(s_max + 0.5, float(r_words[-1]["end"]) + 0.25)), 2)
+                        if ne - ns >= 2.2:
+                            r["startSec"] = ns
+                            r["endSec"] = ne
+                    except Exception:
+                        pass
+
+    return merged_rows, visual_meta
+
+
+def _split_long_row(row: dict, max_len: float = 12.0) -> list:
+    """Split an over-long spoken paragraph at its natural pauses instead of truncating mid-sentence."""
+    words = row.get("words") or []
+    if (row["endSec"] - row["startSec"]) <= max_len or len(words) < 6:
+        return [row]
+    pieces, cur = [], [words[0]]
+    for prev, w in zip(words, words[1:]):
+        span = float(prev["end"]) - float(cur[0]["start"])
+        gap = float(w["start"]) - float(prev["end"])
+        ends_sentence = str(prev.get("word", "")).endswith((".", "!", "?"))
+        if span >= 3.2 and (ends_sentence or gap >= 0.45 or span >= max_len - 1.5):
+            pieces.append(cur)
+            cur = [w]
+        else:
+            cur.append(w)
+    if cur:
+        if pieces and (float(cur[-1]["end"]) - float(cur[0]["start"])) < 2.0:
+            pieces[-1].extend(cur)
+        else:
+            pieces.append(cur)
+    out = []
+    for i, ws in enumerate(pieces):
+        r = dict(row)
+        r["words"] = ws
+        r["startSec"] = round(max(row["startSec"], float(ws[0]["start"]) - 0.30), 2)
+        r["endSec"] = round(min(row["endSec"], float(ws[-1]["end"]) + 0.40), 2)
+        r["text"] = " ".join(str(x["word"]) for x in ws).strip()
+        if i > 0:
+            r["stage"] = "RECIPE_STEP" if row.get("stage") == "HOOK" else row.get("stage", "RECIPE_STEP")
+        out.append(r)
+    return out
+
+
+def _trim_chatter_and_repeats(final_clips: list, dish: str, must_cover: list) -> tuple[list, dict]:
+    """
+    Final editorial pass over the chosen clips (word-level): trims livestream chatter, filler
+    ("okay, okay", "what did X say") and drops clips that repeat information already shown.
+    Each spoken clip may only be trimmed to ONE contiguous word range so speech is never chopped mid-thought.
+    """
+    spoken = [i for i, c in enumerate(final_clips) if c.get("wordTimings")]
+    if len(spoken) < 2:
+        return final_clips, {"chatterPass": False}
+    rows = []
+    for i in spoken:
+        ws = final_clips[i]["wordTimings"]
+        rows.append({"clip": i, "step": final_clips[i].get("stepTitle", ""),
+                     "words": " ".join(f"{k}:{w['word']}" for k, w in enumerate(ws))})
+    sys_msg = (
+        "You are a senior food-video editor doing the FINAL tightening pass of a short recipe reel. "
+        "Each clip is given as numbered words. For each clip decide: keep (as is), trim (keep ONE contiguous word "
+        "range firstWord..lastWord that holds the useful instruction/tip/reaction), or drop. "
+        "Remove: chatter with viewers or people off camera, questions to the audience, filler like repeated 'okay', "
+        "talk about other dishes, and clips that repeat information an earlier clip already gave. "
+        "Keep: every cooking instruction, quantities, tips, sensory moments (sizzle, 'look how creamy'), and the final result. "
+        "Never drop the first clip or the last clip, and never drop a clip that is the only one covering a must-cover step. "
+        "Return JSON only: {\"clips\":[{\"clip\":int,\"action\":\"keep|trim|drop\",\"firstWord\":int,\"lastWord\":int,\"why\":str}]}"
+    )
+    user_msg = json.dumps({"dish": dish, "mustCoverSteps": must_cover[:10], "clips": rows}, ensure_ascii=False)
+    res, src = _call_story_llm_json(sys_msg, user_msg)
+    decisions = {int(d.get("clip", -1)): d for d in ((res or {}).get("clips") or []) if isinstance(d, dict)}
+    if not decisions:
+        return final_clips, {"chatterPass": False}
+    out, dropped, trimmed = [], 0, 0
+    max_drops = max(1, int(len(final_clips) * 0.35))
+    last_spoken = spoken[-1]
+    for i, c in enumerate(final_clips):
+        d = decisions.get(i)
+        ws = c.get("wordTimings") or []
+        if not d or not ws:
+            out.append(c)
+            continue
+        act = str(d.get("action", "keep")).lower()
+        if act == "drop" and i not in (spoken[0], last_spoken) and dropped < max_drops:
+            dropped += 1
+            continue
+        if act == "trim":
+            try:
+                a = max(0, min(len(ws) - 1, int(d.get("firstWord", 0))))
+                b = max(a, min(len(ws) - 1, int(d.get("lastWord", len(ws) - 1))))
+            except Exception:
+                a, b = 0, len(ws) - 1
+            if (a, b) != (0, len(ws) - 1):
+                st0, en0 = float(c["startSec"]), float(c["endSec"])
+                new_st = max(st0, float(ws[a]["start"]) - 0.35) if a > 0 else st0
+                new_en = min(en0, float(ws[b]["end"]) + 0.45) if b < len(ws) - 1 else en0
+                if new_en - new_st >= 2.0:
+                    c = dict(c)
+                    c["startSec"], c["endSec"] = round(new_st, 2), round(new_en, 2)
+                    keep = ws[a:b + 1]
+                    c["wordTimings"] = [dict(w, relStart=round(float(w["start"]) - new_st, 3), relEnd=round(float(w["end"]) - new_st, 3)) for w in keep]
+                    c["spokenText"] = " ".join(w["word"] for w in keep)
+                    trimmed += 1
+        out.append(c)
+    return out, {"chatterPass": True, "chatterSource": src, "chatterDropped": dropped, "chatterTrimmed": trimmed}
+
+
+def build_and_verify_story_cut(
+    ffmpeg: str,
+    clip_path: str,
+    clip_name: str,
+    duration: float,
+    raw_segments: list,
+    candidate_windows: list,
+    visual_telemetry: list,
+    title: str,
+    tmpdir: str,
+    edit_mode: str = "full_story",
+    recipe_context: dict | None = None,
+    focus_paragraphs: list | None = None,
+) -> dict:
+    """
+    Stateful Draft -> Critic Verify -> Refine -> Approve pipeline.
+
+    `recipe_context` (from video_understanding.build_recipe_profile) restricts the story to ONE
+    recipe: its window, its excluded off-topic ranges, the reference recipe and the cook's
+    signature elements. `focus_paragraphs` are the already-filtered paragraphs of that recipe.
+    Returns:
+      {
+        "clips": [{"startSec", "endSec", "stage", "caption", "stepTitle", "wordTimings", ...}],
+        "storyVerification": {...scores, mustCoverSteps, recipe info...}
+      }
+    """
+    rc = recipe_context or {}
+    full_table = _format_sentence_table(raw_segments, duration=duration)
+    sentence_table = [dict(p) for p in (focus_paragraphs if focus_paragraphs else full_table)]
+    if not sentence_table:
+        return {"clips": [], "storyVerification": None}
+    win_st = float(rc.get("windowStart", 0.0) or 0.0)
+    win_en = float(rc.get("windowEnd", duration) or duration)
+    dish = rc.get("dishName") or title
+
+    # Discover silent cooking moments inside the recipe window only. Gaps are computed against ALL
+    # speech (incl. excluded chatter) so chatter is never mistaken for a silent cooking step.
+    silent_steps = _mine_silent_visual_steps(
+        clip_path, duration, full_table, window_start=win_st, window_end=win_en,
+        search_query=f"{dish} cooking stirring pouring pan close-up",
+    )
+    excl = [(float(a), float(b)) for a, b, *_ in (rc.get("excludedRanges") or [])]
+    silent_steps = [s for s in silent_steps if not any(a <= (s["startSec"] + s["endSec"]) / 2 <= b for a, b in excl)]
+    if silent_steps:
+        sentence_table.extend(silent_steps)
+    sentence_table.sort(key=lambda r: r["startSec"])
+    for i_s, r in enumerate(sentence_table):
+        r["id"] = i_s
+
+    mode_key = (edit_mode or "full_story").strip().lower()
+    target_min, target_max = (6, 9) if mode_key == "quick_reel" else ((13, 22) if mode_key == "chaptered_long" else (8, 14))
+    compact_table = [
+        {
+            "id": r["id"],
+            "t": f"{r['startSec']}-{r['endSec']}",
+            "dur": round(r["endSec"] - r["startSec"], 1),
+            "energy": r["excitement"],
+            "humor": r["humorCue"],
+            "silentVisual": bool(r.get("isSilentVisual", False)),
+            "text": r["text"],
+        }
+        for r in sentence_table
+    ]
+    compact_visuals = [
+        {
+            "t": w["startSec"],
+            "end": w["endSec"],
+            "cue": w["visualCue"],
+            "pan": visual_telemetry[i].get("hasRoundPan", False) if i < len(visual_telemetry) else False,
+            "face": visual_telemetry[i].get("hasFace", False) if i < len(visual_telemetry) else False,
+        }
+        for i, w in enumerate(candidate_windows)
+        if win_st - 1.0 <= w["startSec"] <= win_en + 1.0
+    ]
+
+    recipe_block = ""
+    if rc:
+        recipe_block = (
+            f"\nRECIPE CONTEXT: this edit is ONLY about \"{dish}\" (video {round(win_st)}s-{round(win_en)}s).\n"
+            f"Reference recipe (general knowledge, for comparison only): {json.dumps(rc.get('reference') or {}, ensure_ascii=False)}\n"
+            f"This cook's signature elements (keep them!): {json.dumps(rc.get('signatureElements') or [], ensure_ascii=False)}\n"
+            f"Steps this cook actually performs: {json.dumps(rc.get('mustCoverSteps') or [], ensure_ascii=False)}\n"
+        )
+
+    # Visual proxy of the recipe window only, so the director watches the right dish (skip Gemini upload when Bedrock is active)
+    proxy_dur = max(0.0, win_en - win_st)
+    use_bedrock = os.environ.get("NANI_USE_BEDROCK", "false").strip().lower() in ("1", "true", "yes", "on")
+    file_uri = upload_video_proxy_to_gemini(ffmpeg, clip_path, proxy_dur, tmpdir, start_sec=win_st) if (proxy_dur >= 15.0 and not use_bedrock) else None
+    proxy_note = f"(The attached video proxy starts at {round(win_st, 1)}s of the original; add that offset to its timestamps.)\n" if (file_uri and win_st > 0) else ""
+
+    # NODE 1: Holistic Narrative Arc Draft + Must-Cover Milestone Checklist
+    draft_sys = (
+        "You are a World-Class Documentary & Instagram Reels Story Editor for cooking videos.\n"
+        "You are given COMPLETE Thought-Unit Step Paragraphs (plus SILENT_VISUAL_STEP cooking moments) and visual scene markers.\n"
+        "Assemble ONE COHESIVE, EASY-TO-FOLLOW STORY of this recipe in a single plain flow: Intro (the cook saying what "
+        "she is making, with a little background) -> every essential step in causal order (each ingredient going in, each "
+        "technique, doneness cues) -> the finished dish. No hooks, no jokes inserted for effect. A first-time cook must be "
+        "able to follow it, and every chosen line must be long enough to be understood on its own.\n"
+        "CRITICAL RULES:\n"
+        "1. First list `mustCoverSteps`: the 4-8 essential steps of THIS cook's recipe present in the paragraphs.\n"
+        "2. Select IDs so EVERY must-cover step is shown, clips flow without jarring jumps, no half-sentences, "
+        "and pronouns ('this', 'it') are understandable from what came before.\n"
+        "3. HARD EXCLUSION: viewer shout-outs, greetings, schedules, like/share requests, mic checks, other dishes, "
+        "the camera person's or helpers' directions ('move left', 'zoom', 'start recording'), background voices and "
+        "side conversations.\n"
+        f"4. Select between {min(len(sentence_table), target_min)} and {min(len(sentence_table), target_max)} IDs chronologically.\n"
+        "5. stepTitle = a 2-5 word on-screen step title in plain words (e.g. 'Toast the black pepper').\n"
+        "Return ONLY valid JSON:\n"
+        "{\"mustCoverSteps\":[\"step1\"],\"storyLogLine\":\"1-sentence plot\",\"selections\":[{\"id\":0,"
+        "\"stage\":\"INTRO|RECIPE_STEP|TIP_OR_SECRET|REACTION_REVEAL\",\"stepTitle\":\"Toast the pepper\","
+        "\"needsCookingBroll\":false}]}"
+    )
+    draft_user = (
+        f"Title: {title} | Dish: {dish} | Video: {clip_name} ({round(duration, 1)}s) | EditMode: {mode_key}\n"
+        f"{recipe_block}{proxy_note}"
+        + (f"EDITOR'S NOTES FROM THE COOK'S FAMILY (follow them): {EDITOR_NOTES}\n" if EDITOR_NOTES else "")
+        + f"STEP PARAGRAPH TABLE ({len(compact_table)} blocks):\n{json.dumps(compact_table, ensure_ascii=False)}\n\n"
+        f"VISUAL COOKING SCENES:\n{json.dumps(compact_visuals)}"
+    )
+    draft_json, planner_src = _call_story_llm_json(draft_sys, draft_user, file_uri=file_uri)
+
+    selections = (draft_json or {}).get("selections") or []
+    must_cover_steps = [str(x) for x in ((draft_json or {}).get("mustCoverSteps") or rc.get("mustCoverSteps") or [])[:8]]
+    log_line = str((draft_json or {}).get("storyLogLine", f"Complete story of {dish}"))
+
+    def _row_for(sid: int, stage: str, step_title: str, broll: bool) -> dict:
+        row = dict(sentence_table[sid])
+        row["stage"] = str(stage or "RECIPE_STEP").upper()
+        row["stepTitle"] = _clean_caption(step_title or row["text"], max_chars=40)
+        row["caption"] = row["stepTitle"]
+        row["needsCookingBroll"] = bool(broll)
+        return row
+
+    selected_map = {}
+    for sel in selections:
+        sid = sel.get("id")
+        if isinstance(sid, int) and 0 <= sid < len(sentence_table):
+            selected_map[sid] = _row_for(sid, sel.get("stage"), sel.get("stepTitle") or sel.get("caption"), sel.get("needsCookingBroll"))
+
+    # NODE 2 & 3: Critic loop - coherence, clarity, emotion AND recipe communication for a first-time cook
+    critic_passes = 0
+    coherence_score, clarity_score, emotion_score, comm_score = 8, 8, 8, 8
+    critic_notes = "Verified holistic narrative"
+    missing_steps = []
+
+    if selected_map:
+        for _pass in range(3):
+            critic_passes += 1
+            ordered_ids = sorted(selected_map.keys())
+            draft_script = [
+                {"id": sid, "t": f"{selected_map[sid]['startSec']}s", "stage": selected_map[sid]["stage"], "spoken": selected_map[sid]["text"]}
+                for sid in ordered_ids
+            ]
+            critic_sys = (
+                "You are a Strict Story Critic & Recipe Completeness Verifier.\n"
+                "Pretend you are a brand-new viewer who has NEVER seen the raw video and wants to cook this dish.\n"
+                "Check: (a) Does the ASSEMBLED DRAFT SCRIPT show EVERY item in MUST_COVER_STEPS (each ingredient going in, "
+                "key techniques, doneness cues, final taste)? (b) Does it flow logically with no unexplained jumps, "
+                "dangling pronouns, chatter or content from other dishes? (c) Could you actually cook it from this?\n"
+                "Output ONLY valid JSON:\n"
+                "{\"coherenceScore\":9,\"clarityScore\":9,\"emotionScore\":8,\"recipeCommunicationScore\":9,"
+                "\"missingSteps\":[],\"approved\":true,\"dropIds\":[],\"addIds\":[],\"critique\":\"short verdict\"}\n"
+                "CRITICAL: If any must-cover step is missing or any score < 8, put exact integer paragraph IDs from the "
+                "STEP PARAGRAPH TABLE into `addIds` (and redundant/off-topic ones into `dropIds`) and set `approved`:false."
+            )
+            critic_user = (
+                f"DISH: {dish}\n{recipe_block}"
+                f"MUST_COVER_STEPS: {json.dumps(must_cover_steps, ensure_ascii=False)}\n"
+                f"ASSEMBLED DRAFT SCRIPT ({len(draft_script)} clips):\n{json.dumps(draft_script, ensure_ascii=False)}\n\n"
+                f"STEP PARAGRAPH TABLE (available IDs):\n{json.dumps(compact_table, ensure_ascii=False)}"
+            )
+            verdict, _ = _call_story_llm_json(critic_sys, critic_user)
+            if not verdict:
+                break
+            try:
+                coherence_score = int(verdict.get("coherenceScore", 8))
+                clarity_score = int(verdict.get("clarityScore", 8))
+                emotion_score = int(verdict.get("emotionScore", 8))
+                comm_score = int(verdict.get("recipeCommunicationScore", clarity_score))
+            except Exception:
+                pass
+            missing_steps = verdict.get("missingSteps") or []
+            critic_notes = str(verdict.get("critique", critic_notes))[:200]
+            drop_ids = [d for d in (verdict.get("dropIds") or []) if isinstance(d, int)]
+            add_ids = [a for a in (verdict.get("addIds") or []) if isinstance(a, int)]
+
+            good = coherence_score >= 8 and clarity_score >= 8 and comm_score >= 8 and not missing_steps
+            if (verdict.get("approved") and not missing_steps) or (good and not drop_ids and not add_ids):
+                break
+
+            for did in drop_ids:
+                if did in selected_map and len(selected_map) > 4:
+                    selected_map.pop(did, None)
+            for aid in add_ids:
+                if 0 <= aid < len(sentence_table) and aid not in selected_map:
+                    row = sentence_table[aid]
+                    selected_map[aid] = _row_for(aid, "RECIPE_STEP", row["text"], False)
+
+    if not selected_map:
+        return {"clips": [], "storyVerification": None}
+
+    # Merge contiguous adjacent sentences, then split anything too long at natural pauses
+    merged_rows = _merge_contiguous_and_prune(list(selected_map.values()), duration)
+    split_rows = []
+    for r in merged_rows:
+        split_rows.extend(_split_long_row(r))
+    merged_rows = split_rows
+
+    # Visual action analyzer + multimodal per-clip visual critic (pre-roll, action tails, breathing floor)
+    merged_rows, visual_meta = _expand_visual_action_bounds_and_verify(clip_path, duration, merged_rows, title)
+
+    pan_scenes = [
+        w for i, w in enumerate(candidate_windows)
+        if win_st <= w["startSec"] <= win_en
+        and (i < len(visual_telemetry) and (visual_telemetry[i].get("hasRoundPan") or "pan" in w["visualCue"].lower() or "roast" in w["visualCue"].lower()))
+    ]
+
+    final_clips = []
+    for idx_m, item in enumerate(merged_rows):
+        st, en = item["startSec"], item["endSec"]
+        clip_words = [
+            {"word": w["word"], "start": float(w["start"]), "end": float(w["end"]),
+             "relStart": round(max(0.0, float(w["start"]) - st), 3), "relEnd": round(max(0.05, float(w["end"]) - st), 3)}
+            for w in (item.get("words") or []) if float(w["end"]) >= st and float(w["start"]) <= en
+        ]
+        broll_info = {}
+        if item.get("needsCookingBroll") and pan_scenes and (en - st) >= 3.2:
+            br = pan_scenes[idx_m % len(pan_scenes)]
+            if abs(br["startSec"] - st) > 3.0:
+                broll_info = {"brollStartSec": br["startSec"], "brollDurSec": round(min(2.6, (en - st) * 0.45), 2)}
+
+        step_title = item.get("stepTitle") or _clean_caption(item.get("caption") or item["text"], max_chars=40)
+        final_clips.append({
+            "startSec": round(st, 2),
+            "endSec": round(en, 2),
+            "stage": item["stage"],
+            "caption": step_title,
+            "stepTitle": step_title,
+            "spokenText": item.get("text", ""),
+            "wordTimings": clip_words,
+            "excitementScore": item["excitement"],
+            "fromTranscript": not bool(item.get("isSilentVisual")),
+            "isSilentVisual": bool(item.get("isSilentVisual", False)),
+            "roiX": float(item.get("roiX", 0.50)),
+            "reason": log_line[:80],
+            **broll_info,
+        })
+
+    chatter_meta = {"chatterPass": False}
+    try:
+        final_clips, chatter_meta = _trim_chatter_and_repeats(final_clips, dish, must_cover_steps or [])
+    except Exception as _ce:  # noqa: BLE001
+        chatter_meta = {"chatterPass": False, "chatterError": str(_ce)[:120]}
+    assembled_script = " -> ".join(c["stepTitle"] for c in final_clips)
+    return {
+        "clips": final_clips,
+        "storyVerification": {
+            "criticPassed": bool(coherence_score >= 8 and clarity_score >= 8 and comm_score >= 8),
+            "coherenceScore": coherence_score,
+            "clarityScore": clarity_score,
+            "emotionScore": emotion_score,
+            "recipeCommunicationScore": comm_score,
+            "missingSteps": [str(m) for m in missing_steps][:6],
+            "visualCompletenessScore": visual_meta.get("visualCompletenessScore", 8),
+            "visualCriticUsed": bool(visual_meta.get("visualCriticUsed", False)),
+            "miniVideoCriticUsed": bool(visual_meta.get("miniVideoCriticUsed", False)),
+            "silentVisualStepsFound": len(silent_steps),
+            "mustCoverSteps": must_cover_steps,
+            "visualNotes": visual_meta.get("visualNotes", ""),
+            "criticPasses": critic_passes,
+            "storyLogLine": log_line,
+            "critique": critic_notes,
+            "assembledScript": assembled_script,
+            "plannerSource": planner_src,
+            "multimodalProxyUsed": bool(file_uri),
+            "dishName": dish,
+            "recipeWindow": [round(win_st, 2), round(win_en, 2)],
+            **chatter_meta,
+        },
+    }
