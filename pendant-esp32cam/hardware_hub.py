@@ -449,3 +449,453 @@ class Camera:
                 while True:
                     chunk = resp.read(16384)
                     if not chunk:
+                        break
+                    buf.extend(chunk)
+                    while True:
+                        s = buf.find(b"\xff\xd8")
+                        e = buf.find(b"\xff\xd9", s + 2) if s >= 0 else -1
+                        if s < 0 or e < 0:
+                            if s > 0:
+                                del buf[:s]
+                            elif s < 0 and len(buf) > 65536:
+                                del buf[:-2]
+                            break
+                        jpg = bytes(buf[s:e + 2]); del buf[:e + 2]
+                        now = time.time()
+                        with self.lock:
+                            self.latest, self.frames, self.last_frame_t = jpg, self.frames + 1, now
+                            if self.rec is not None:
+                                self.rec.append((now, jpg))
+            except Exception as ex:
+                self.error = f"camera stream not reachable ({self.url}): {ex.__class__.__name__}"
+                time.sleep(3)
+
+    def status(self):
+        live = time.time() - self.last_frame_t < 2.0
+        return {"configured": bool(self.url), "source": "http", "connected": live, "url": self.url, "frames": self.frames, "rotation": 0,
+                "recording": self.rec is not None, "error": "" if live else self.error}
+
+    def start_record(self):
+        with self.lock:
+            self.rec = []
+
+    def stop_record(self):
+        with self.lock:
+            frames, self.rec = self.rec, None
+        return frames or []
+
+
+class SerialCamera:
+    """ESP32-CAM on USB (firmware nani_cam_usb.ino): frames are "NANI" + u32 len + JPEG, text lines start with '#'."""
+
+    def __init__(self, fixed_port=None, skip_ports=(), rotation=0):
+        self.fixed_port = fixed_port
+        self.skip_ports = set(p.upper() for p in skip_ports)
+        self.url = ""
+        self.port = None
+        self.sp = None
+        self.info = ""
+        self.frames = 0
+        self.dropped = 0
+        self.last_frame_t = 0.0
+        self.latest = b""
+        self.size = ""
+        self.fps = 0.0
+        self.flash = False
+        self.rotation = rotation
+        self.rec = None
+        self.lock = threading.Lock()
+        self.error = ""
+        self.logs = []
+        self._times = []
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _log(self, s):
+        s = s.strip()
+        if s:
+            self.logs.append(time.strftime("%H:%M:%S ") + s)
+            del self.logs[:-30]
+            log("[cam]", s)
+            if s.startswith("#NANI-CAM"):
+                self.info = s
+            if s.startswith("#FLASH"):
+                self.flash = s.endswith("1")
+
+    def send(self, data: bytes):
+        if self.sp:
+            self.sp.write(data)
+
+    def _connect(self):
+        self.error = ""
+        for port in search_order("cam", self.fixed_port, self.skip_ports):
+            if not self.fixed_port and PORT_KIND.get(port) == "mic":
+                continue
+            try:
+                sp, info = probe_port(port, "cam")
+            except OSError as ex:
+                self.error = str(ex)
+                continue
+            if sp:
+                self.sp, self.port, self.info = sp, port, info
+                self._log(f"connected on {port}: {info}")
+                sp.write(b"R")
+                return True
+        if not self.error:
+            self.error = "No NANI camera found on any COM port"
+        return False
+
+    def _publish(self, jpg):
+        now = time.time()
+        self._times = [t for t in self._times if now - t < 2.0] + [now]
+        with self.lock:
+            self.latest, self.frames, self.last_frame_t = jpg, self.frames + 1, now
+            span = self._times[-1] - self._times[0]
+            if len(self._times) > 1 and span > 0.05:
+                self.fps = round((len(self._times) - 1) / span, 1)
+            if self.rec is not None:
+                self.rec.append((now, jpg))
+        if self.frames % 30 == 1:
+            wh = jpeg_size(jpg)
+            if wh:
+                self.size = f"{wh[0]}x{wh[1]}"
+
+    def _parse(self, ring: bytearray):
+        while ring:
+            if ring.startswith(b"NANI"):
+                if len(ring) < 8:
+                    return
+                (n,) = struct.unpack("<I", ring[4:8])
+                if n < 100 or n > 600_000:
+                    del ring[:4]; self.dropped += 1; continue
+                if len(ring) < 8 + n:
+                    return
+                jpg = bytes(ring[8:8 + n])
+                del ring[:8 + n]
+                if jpg[:2] == b"\xff\xd8":
+                    self._publish(jpg)
+                else:
+                    self.dropped += 1
+                continue
+            if ring[:1] == b"#":
+                k = ring.find(b"\n")
+                if k < 0:
+                    if len(ring) > 512:
+                        del ring[:1]
+                        continue
+                    return
+                self._log(ring[:k].decode("ascii", "ignore"))
+                del ring[:k + 1]
+                continue
+            # resync: skip to the next frame header or text line
+            i, j = ring.find(b"NANI", 1), ring.find(b"#", 1)
+            cut = min([x for x in (i, j) if x > 0], default=len(ring))
+            del ring[:cut]
+
+    def _run(self):
+        while True:
+            if not self.sp and not self._connect():
+                time.sleep(3); continue
+            ring = bytearray()
+            last_kick = time.time()
+            try:
+                while self.sp:
+                    chunk = self.sp.read()
+                    if chunk:
+                        ring.extend(chunk)
+                        self._parse(ring)
+                    if time.time() - self.last_frame_t > 3 and time.time() - last_kick > 3:
+                        self.sp.write(b"R"); last_kick = time.time()   # ESP reset / stopped -> ask again
+            except OSError as ex:
+                self._log(f"link lost: {ex}")
+                self.error = str(ex)
+            if self.sp:
+                self.sp.close()
+                release_port(self.port)
+            self.sp = None
+            time.sleep(1)
+
+    def status(self):
+        live = time.time() - self.last_frame_t < 2.0
+        return {"configured": True, "source": "usb", "connected": live, "port": self.port, "info": self.info,
+                "frames": self.frames, "fps": self.fps if live else 0.0, "size": self.size, "rotation": self.rotation,
+                "flash": self.flash, "droppedFrames": self.dropped, "recording": self.rec is not None,
+                "error": "" if live else (self.error or ("Camera connected but sending no frames" if self.sp else "")),
+                "logs": self.logs[-10:]}
+
+    def start_record(self):
+        with self.lock:
+            self.rec = []
+
+    def stop_record(self):
+        with self.lock:
+            frames, self.rec = self.rec, None
+        return frames or []
+
+
+def jpeg_size(jpg: bytes):
+    """(width, height) from a JPEG's SOF marker, or None."""
+    i = 2
+    while i + 9 < len(jpg):
+        if jpg[i] != 0xFF:
+            i += 1; continue
+        marker = jpg[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2):
+            h, w = struct.unpack(">HH", jpg[i + 5:i + 9])
+            return w, h
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            i += 2; continue
+        (seg,) = struct.unpack(">H", jpg[i + 2:i + 4])
+        i += 2 + seg
+    return None
+
+
+def ffmpeg_exe():
+    try:
+        sys.path.insert(0, r"D:\py_deps")
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return "ffmpeg"
+
+
+def mux_camera_and_mic(frames, audio, out_path, rotation=0):
+    """frames: [(t, jpg)] stamped with the laptop clock; audio: AudioRecorder.close() dict (same clock)."""
+    if len(frames) < 2:
+        raise RuntimeError("camera produced fewer than 2 frames")
+    td = tempfile.mkdtemp(prefix="nani_mux_")
+    lines = []
+    for i, (t, jpg) in enumerate(frames):
+        p = os.path.join(td, f"f{i:05d}.jpg")
+        with open(p, "wb") as f:
+            f.write(jpg)
+        dur = (frames[i + 1][0] - t) if i + 1 < len(frames) else 1 / 15
+        lines += [f"file '{p.replace(chr(92), '/')}'", f"duration {max(0.001, dur):.4f}"]
+    lines.append(f"file '{os.path.join(td, f'f{len(frames) - 1:05d}.jpg').replace(chr(92), '/')}'")
+    lst = os.path.join(td, "list.txt")
+    with open(lst, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    cmd = [ffmpeg_exe(), "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", lst]
+    if audio:
+        # audio offset = when the first mic sample happened relative to the first frame
+        offset = audio["startEpochMs"] / 1000.0 - frames[0][0]
+        cmd += ["-itsoffset", f"{offset:.3f}", "-i", audio["wavPath"]]
+    rot = {90: "transpose=1,", 180: "transpose=1,transpose=1,", 270: "transpose=2,"}.get(int(rotation) % 360, "")
+    w, h = jpeg_size(frames[len(frames) // 2][1]) or (640, 480)
+    if rot and int(rotation) % 180 == 90:
+        w, h = h, w
+    # keep the camera's own aspect (the AI editor makes the vertical reel); short side -> 720
+    tw, th = (int(round(w * 720 / h / 2)) * 2, 720) if w >= h else (720, int(round(h * 720 / w / 2)) * 2)
+    cmd += ["-vf", f"{rot}fps=30,scale={tw}:{th}:flags=lanczos,setsar=1",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p"]
+    if audio:
+        cmd += ["-map", "0:v", "-map", "1:a", "-af", "apad", "-c:a", "aac", "-b:a", "128k", "-shortest"]
+    cmd += ["-movflags", "+faststart", out_path]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg failed: " + r.stderr[-600:])
+    return out_path
+
+
+# ------------------------------------------------------------------ HTTP API
+MIC: Mic = None
+CAM: Camera = None
+SESSIONS = {}
+
+
+def wav_stats(path):
+    with wave.open(path, "rb") as w:
+        data = w.readframes(w.getnframes())
+    n = len(data) // 2
+    if n == 0:
+        return {"rmsDbfs": -120.0, "peakDbfs": -120.0}
+    try:  # fast path for long recordings
+        sys.path.insert(0, r"D:\py_deps")
+        import numpy as np
+        v = np.frombuffer(data[:n * 2], dtype="<i2").astype(np.float64)
+        pk = max(1.0, float(np.abs(v).max()))
+        rms = float(np.sqrt(np.mean(v * v))) or 1.0
+        return {"rmsDbfs": round(20 * math.log10(rms / 32768), 1), "peakDbfs": round(20 * math.log10(pk / 32768), 1)}
+    except ImportError:
+        pass
+    vals = struct.unpack(f"<{n}h", data)
+    pk = max(1, max(abs(v) for v in vals))
+    step = max(1, n // 50000)
+    sub = vals[::step]
+    rms = math.sqrt(sum(v * v for v in sub) / len(sub)) or 1
+    return {"rmsDbfs": round(20 * math.log10(rms / 32768), 1), "peakDbfs": round(20 * math.log10(pk / 32768), 1)}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _json(self, code, obj):
+        b = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if not n:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            return {}
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        if self.path.startswith("/status"):
+            return self._json(200, {"ok": True, "hub": "nani-hardware-hub", "version": 1, "mic": MIC.status(),
+                                    "camera": CAM.status(), "sessions": list(SESSIONS.keys())})
+        if self.path.startswith("/ports"):
+            return self._json(200, {"ports": list_com_ports()})
+        if self.path.startswith("/camera/snapshot"):
+            jpg = CAM.latest
+            if not jpg:
+                return self._json(404, {"error": "no camera frame"})
+            self.send_response(200); self.send_header("Content-Type", "image/jpeg"); self.end_headers()
+            return self.wfile.write(jpg)
+        return self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        b = self._body()
+        p = self.path.split("?")[0]
+        if p == "/mic/connect":
+            MIC.fixed_port = b.get("port") or MIC.fixed_port
+            MIC.wanted = True
+            if MIC.sp:  # force a reconnect on the new port
+                MIC.sp.close(); MIC.sp = None
+            return self._json(200, {"ok": True, "port": MIC.fixed_port or "auto"})
+        if p == "/mic/disconnect":
+            MIC.wanted = False
+            return self._json(200, {"ok": True})
+        if p == "/mic/gain":
+            lvl = max(0, min(8, int(b.get("level", 3))))
+            MIC.send(b"G" + str(lvl).encode())
+            return self._json(200, {"ok": True, "level": lvl})
+        if p == "/mic/diag":
+            MIC.send(b"D")
+            return self._json(200, {"ok": True, "note": "result appears in mic.logs in ~1 s"})
+        if p == "/camera/control":
+            # {"flash": true} toggles the LED; {"quality":0-9}; {"size":0-2}; {"vflip":0/1}; {"mirror":0/1}; {"rotation":0/90/180/270}
+            if not hasattr(CAM, "send"):
+                return self._json(409, {"error": "camera is an HTTP stream - controls not available"})
+            if b.get("flash"):
+                CAM.send(b"F")
+            for key, cmd in (("quality", b"Q"), ("size", b"Z"), ("vflip", b"V"), ("mirror", b"M")):
+                if key in b:
+                    CAM.send(cmd + str(int(b[key])).encode())
+            if "rotation" in b:
+                CAM.rotation = int(b["rotation"]) % 360
+            return self._json(200, {"ok": True, "camera": CAM.status()})
+        if p == "/camera/connect":
+            if hasattr(CAM, "fixed_port"):
+                CAM.fixed_port = b.get("port") or CAM.fixed_port
+                if CAM.sp:
+                    CAM.sp.close(); release_port(CAM.port); CAM.sp = None
+            return self._json(200, {"ok": True})
+        if p == "/record/start":
+            sid = b.get("sessionId") or f"hw_{int(time.time())}"
+            want_cam = bool(b.get("camera"))
+            want_mic = b.get("mic", True)
+            if sid in SESSIONS:
+                return self._json(409, {"error": "session already recording"})
+            # Only one recording at a time: the NEWEST request wins. A previous recording that was never
+            # stopped (app closed / sheet dismissed mid-recording) is discarded instead of blocking forever.
+            for old_sid in list(SESSIONS.keys()):
+                old = SESSIONS.pop(old_sid)
+                if old.get("mic"):
+                    a = MIC.stop_record()
+                    if a:
+                        try: os.remove(a["wavPath"])
+                        except OSError: pass
+                if old.get("camera"):
+                    CAM.stop_record()
+                log(f"discarded unfinished recording {old_sid} (a new one was started)")
+            if want_mic and not MIC.status()["streaming"]:
+                return self._json(409, {"error": "hardware mic is not streaming", "mic": MIC.status()})
+            if want_cam and not CAM.status()["connected"]:
+                return self._json(409, {"error": "hardware camera is not connected", "camera": CAM.status()})
+            os.makedirs(REC_DIR, exist_ok=True)
+            wav = os.path.join(REC_DIR, f"{sid}.wav")
+            if want_mic and not MIC.start_record(wav):
+                return self._json(409, {"error": "mic is busy with another recording"})
+            if want_cam:
+                CAM.start_record()
+            SESSIONS[sid] = {"mic": bool(want_mic), "camera": want_cam, "startedAt": time.time()}
+            log(f"record start {sid} at {int(time.time() * 1000)}")
+            log(f"record start {sid} mic={bool(want_mic)} cam={want_cam}")
+            return self._json(200, {"ok": True, "sessionId": sid, "startedAtMs": int(time.time() * 1000)})
+        if p == "/record/stop":
+            sid = b.get("sessionId")
+            s = SESSIONS.pop(sid, None)
+            if not s:
+                return self._json(404, {"error": "unknown session"})
+            out = {"ok": True, "sessionId": sid}
+            audio = MIC.stop_record() if s["mic"] else None
+            if audio:
+                out["audio"] = {**audio, **wav_stats(audio["wavPath"]), "file": os.path.basename(audio["wavPath"])}
+            if s["camera"]:
+                frames = CAM.stop_record()
+                mp4 = os.path.join(REC_DIR, f"{sid}.mp4")
+                try:
+                    mux_camera_and_mic(frames, audio, mp4, rotation=getattr(CAM, "rotation", 0))
+                    out["video"] = {"mp4Path": mp4, "file": os.path.basename(mp4), "frames": len(frames),
+                                    "firstFrameEpochMs": int(frames[0][0] * 1000),
+                                    "fps": round(len(frames) / max(0.1, frames[-1][0] - frames[0][0]), 1) if len(frames) > 1 else 0}
+                except Exception as ex:
+                    out["videoError"] = str(ex)
+            log(f"record stop {sid}: {json.dumps({k: v for k, v in out.items() if k != 'ok'})[:300]}")
+            return self._json(200, out)
+        if p == "/record/cancel":
+            sid = b.get("sessionId")
+            s = SESSIONS.pop(sid, None)
+            if s and s["mic"]:
+                a = MIC.stop_record()
+                if a:
+                    try: os.remove(a["wavPath"])
+                    except OSError: pass
+            if s and s["camera"]:
+                CAM.stop_record()
+            return self._json(200, {"ok": True})
+        return self._json(404, {"error": "not found"})
+
+
+def main():
+    global MIC, CAM
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mic-port", default=os.environ.get("NANI_MIC_PORT", ""), help="e.g. COM5 (default: auto-detect)")
+    ap.add_argument("--skip-ports", default=os.environ.get("NANI_SKIP_PORTS", ""), help="comma list never probed, e.g. the camera's COM4")
+    ap.add_argument("--cam-port", default=os.environ.get("NANI_CAM_PORT", ""), help="ESP32-CAM COM port (default: auto-detect)")
+    ap.add_argument("--cam-url", default=os.environ.get("NANI_CAM_URL", ""), help="use an MJPEG URL instead of USB, e.g. http://192.168.4.1:81/stream")
+    ap.add_argument("--cam-rotate", type=int, default=int(os.environ.get("NANI_CAM_ROTATE", "0")), help="0/90/180/270")
+    ap.add_argument("--simulate-mic", action="store_true")
+    ap.add_argument("--http-port", type=int, default=int(os.environ.get("NANI_HUB_PORT", "8095")))
+    # one-shot mux used by the backend for Wi-Fi sessions: frames named <serverMs>.jpg + a WAV
+    ap.add_argument("--mux-frames", default="")
+    ap.add_argument("--mux-wav", default="")
+    ap.add_argument("--mux-start-ms", type=int, default=0)
+    ap.add_argument("--mux-out", default="")
+    a = ap.parse_args()
+    if a.mux_frames:
+        names = sorted(f for f in os.listdir(a.mux_frames) if f.endswith(".jpg"))
+        frames = []
+        for f in names:
+            with open(os.path.join(a.mux_frames, f), "rb") as fh:
+                frames.append((int(f[:-4]) / 1000.0, fh.read()))
+        audio = {"wavPath": a.mux_wav, "startEpochMs": a.mux_start_ms} if a.mux_wav else None
+        mux_camera_and_mic(frames, audio, a.mux_out)
+        print("MUX_OK", a.mux_out)
+        return
+    skip = [s.strip() for s in a.skip_ports.split(",") if s.strip()]
+    MIC = Mic(fixed_port=a.mic_port or None, simulate=a.simulate_mic, skip_ports=skip)
+    CAM = Camera(a.cam_url) if a.cam_url else SerialCamera(fixed_port=a.cam_port or None, skip_ports=skip, rotation=a.cam_rotate)
+    log(f"ready on http://127.0.0.1:{a.http_port}  mic={'SIMULATED' if a.simulate_mic else (a.mic_port or 'auto')}  cam={a.cam_url or a.cam_port or 'usb-auto'}")
+    ThreadingHTTPServer(("127.0.0.1", a.http_port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
