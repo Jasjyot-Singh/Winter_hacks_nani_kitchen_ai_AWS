@@ -894,3 +894,450 @@ def main():
         d_free = shutil.disk_usage("D:\\").free
     except Exception:
         d_free = 0
+    tmp_root = r"D:\nani_tmp" if d_free > 1_000_000_000 else tempfile.gettempdir()
+    os.makedirs(tmp_root, exist_ok=True)
+
+    understanding = None
+    with tempfile.TemporaryDirectory(dir=tmp_root) as tmpdir:
+        candidates = []
+        reel_meta = {"finish": None, "template": None, "blueprintActions": [], "copy": {}}
+        used_auto_editor = used_scenedetect = False
+        transcripts_collected = []
+        story_verif = None
+        all_must_cover = []
+        valid_clips = [p for p in args.clips if os.path.exists(p)]
+        single_clip_mode = len(valid_clips) == 1
+        total_raw_input_dur = 0.0
+        target_dur_override = cfg.get("targetDurationSec")
+        try:
+            target_dur_override = float(target_dur_override) if target_dur_override else None
+        except Exception:
+            target_dur_override = None
+
+        # STEP 0A: transcribe EVERY clip first, in the language actually spoken (cached)
+        pre = {}
+        for idx, orig_clip_path in enumerate(valid_clips):
+            dur, has_audio, vw, vh = probe_video(ffmpeg, orig_clip_path)
+            clip_path, trimmed_by_ae = maybe_auto_editor_trim(orig_clip_path, has_audio, dur, tmpdir, idx)
+            if trimmed_by_ae:
+                used_auto_editor = True
+                dur, has_audio, vw, vh = probe_video(ffmpeg, clip_path)
+            clip_tmp = os.path.join(tmpdir, f"tr_{idx}")
+            os.makedirs(clip_tmp, exist_ok=True)
+            det = detect_clip_language(ffmpeg, clip_path, dur, has_audio, clip_tmp) if speech_lang_cfg in ("", "auto") else None
+            pre[idx] = {"clip_path": clip_path, "dur": dur, "has_audio": has_audio, "vw": vw, "vh": vh, "clip_tmp": clip_tmp, "det": det}
+        # one cook, one language: a clip whose probe says something unsupported (Whisper sometimes hears Hindi as
+        # Chinese / Welsh on noisy audio) takes the language most clips were detected in
+        votes = [p["det"]["language"] for p in pre.values() if p.get("det") and p["det"].get("language") in ("en", "hi", "mr")]
+        majority = max(set(votes), key=lambda v: votes.count(v) + (0.5 if v != "en" else 0)) if votes else "en"
+        for idx, p in pre.items():
+            det = p.get("det")
+            if det and det.get("language") not in ("en", "hi", "mr", "none"):
+                det = dict(det, language=majority, corrected=f"probe heard '{det.get('detected') or det.get('language')}', using project language")
+            t0 = time.time()
+            p["info"] = transcribe_clip(ffmpeg, p["clip_path"], p["dur"], p["has_audio"], p["clip_tmp"], speech_lang_cfg, language, detected=det)
+            timings[f"transcribe_{idx}"] = round(time.time() - t0, 1)
+
+        # STEP 0B: the project as a whole - ONE dish for all clips; mic-test / setup takes are skipped
+        project = {"dish": "", "background": "", "skip": {}, "source": "single clip"}
+        if len(valid_clips) > 1:
+            t0 = time.time()
+            pc = []
+            for idx, p in pre.items():
+                sheet = None
+                try:
+                    sheet = _frame_sheet(p["clip_path"], [round(p["dur"] * (k + 0.5) / 4, 2) for k in range(4)], cols=4, tile_w=200)
+                except Exception:  # noqa: BLE001
+                    sheet = None
+                txt = " ".join(f"[{float(s['start']):.0f}s] {s['text']}" for s in (p["info"].get("segments") or []))
+                pc.append({"i": idx, "name": os.path.basename(valid_clips[idx]), "dur": p["dur"], "text": txt,
+                           "hasSpeech": bool(p["info"].get("hasSpeech")), "sheet": sheet})
+            try:
+                project = plan_project(pc, "" if _is_default_title(args.title) else args.title, _call_story_llm_json, notes=notes_all)
+            except Exception as _pe:  # noqa: BLE001
+                project = {"dish": "", "background": "", "skip": {}, "source": f"error: {str(_pe)[:80]}"}
+            timings["project_plan"] = round(time.time() - t0, 1)
+        if project.get("dish") and _is_default_title(args.title):
+            args.title = project["dish"]
+        dish_hint = project.get("dish") or ("" if _is_default_title(args.title) else args.title)
+
+        # STEP 0C: speech focus - lines that are not the main cook (camera person, background voices, mic tests,
+        # transcription noise) are taken out of the transcript, so they are never chosen or captioned, and muted in the cut.
+        bg_ranges, speech_focus, caption_hidden = {}, [], {}
+        project_pitch = None  # the cook's pitch from the longest take, reused for short clips
+        for idx, p in sorted(pre.items(), key=lambda kv: -kv[1]["dur"]):
+            if idx in project["skip"] or not p["info"].get("hasSpeech") or not p["info"].get("segments"):
+                continue
+            if str(cfg.get("keepAllVoices", False)).lower() in ("true", "1", "on"):
+                continue
+            t0 = time.time()
+            try:
+                bg = mark_background_speech(ffmpeg, p["clip_path"], p["info"]["segments"], dish_hint, _call_story_llm_json,
+                                            main_voice_only=main_voice_only, notes=notes_all,
+                                            ref_pitch=project_pitch if p["dur"] < 60.0 else None)
+                if project_pitch is None and p["dur"] >= 60.0 and bg.get("mainPitchHz"):
+                    project_pitch = float(bg["mainPitchHz"])
+            except Exception as _be:  # noqa: BLE001
+                speech_focus.append({"clipName": os.path.basename(valid_clips[idx]), "error": str(_be)[:120]})
+                continue
+            kept = [dict(sg, words=[dict(w) for w in (sg.get("words") or [])]) for sg in bg["keep"]]
+            try:  # fix clearly misheard caption words with the cooking context (word for word: timings stay exact)
+                pf = proofread_segments(kept, dish_hint, _call_story_llm_json, notes_all)
+            except Exception as _pfe:  # noqa: BLE001
+                pf = {"error": str(_pfe)[:100]}
+            caption_hidden[p["clip_path"]] = [(a, b) for a, b, _t in (pf.get("unclearRanges") or [])]
+            p["info"] = dict(p["info"], segments=kept, words=[w for s in kept for w in (s.get("words") or [])],
+                             fullText=" ".join(s["text"] for s in kept).strip(), hasSpeech=bool(kept))
+            bg_ranges[p["clip_path"]] = bg["muteRanges"]
+            speech_focus.append({"clipName": os.path.basename(valid_clips[idx]), "keptLines": len(kept), "droppedLines": len(bg["dropped"]),
+                                 "refDb": bg["refDb"], "mainPitchHz": bg.get("mainPitchHz"), "pitchFrom": bg.get("pitchFrom"), "llmUsed": bg["llmUsed"],
+                                 "proofread": pf, "dropped": bg["dropped"][:40]})
+            timings[f"speech_focus_{idx}"] = round(time.time() - t0, 1)
+
+        kept_idx = [i for i in range(len(valid_clips)) if i not in project["skip"]] or list(range(len(valid_clips)))
+        if project.get("order"):  # the order things happened in the kitchen, not the file-name order
+            pos_of = {k: n for n, k in enumerate(project["order"])}
+            kept_idx.sort(key=lambda i: pos_of.get(i, 999 + i))
+        # the closing talk is a SHORT clip (taste, winter / wedding talk); a long take that ends with that talk is a
+        # cooking take: its ending is found by the showcase / finish finder, its cooking keeps its step titles
+        closing_set = {i for i in (set(project.get("closing") or []) & set(kept_idx)) if pre[i]["dur"] < 90.0}
+        import story_director as _sd
+        _sd.EDITOR_NOTES = notes_all
+        missing_steps_log = []
+        single_clip_mode = len(kept_idx) == 1
+        langs = [pre[i]["info"].get("speechLanguage", {}).get("language") for i in kept_idx if pre[i]["info"].get("hasSpeech")]
+        speech_lang_used = max(set(langs), key=langs.count) if langs else "en"
+        # Multi-clip: the finished dish / showcase lives in the LAST substantial take, so the blueprint runs there.
+        long_spoken = [i for i in kept_idx if pre[i]["dur"] >= 60.0 and pre[i]["info"].get("hasSpeech") and i not in closing_set]
+        blueprint_idx = long_spoken[-1] if (long_spoken and not single_clip_mode) else None
+
+        for idx in kept_idx:
+            orig_clip_path = valid_clips[idx]
+            p = pre[idx]
+            clip_path, dur, has_audio, vw, vh, clip_tmp = p["clip_path"], p["dur"], p["has_audio"], p["vw"], p["vh"], p["clip_tmp"]
+            transcript_info = p["info"]
+            total_raw_input_dur += dur
+            if transcript_info.get("hasSpeech"):
+                transcripts_collected.append({
+                    "clipName": os.path.basename(orig_clip_path),
+                    "engine": transcript_info.get("engine", "") + (" (cached)" if transcript_info.get("cached") else ""),
+                    "speechLanguage": transcript_info.get("speechLanguage"),
+                    "fullText": transcript_info["fullText"][:6000],
+                    "segments": transcript_info["segments"][:400],
+                })
+
+            # STEP 1B: whole-video understanding -> recipes, chosen recipe window, reference, vibe
+            und = None
+            if transcript_info.get("hasSpeech") and transcript_info.get("segments") and (single_clip_mode or dur >= 60.0):
+                t0 = time.time()
+                und = understand_video(transcript_info["segments"], dur, cfg, args.title, fmt, args.prompt)
+                timings[f"understand_{idx}"] = round(time.time() - t0, 1)
+                if understanding is None:
+                    understanding = und
+            profile = (und or {}).get("profile") or {}
+            win_st = float(profile.get("windowStart", 0.0) or 0.0)
+            win_en = float(profile.get("windowEnd", dur) or dur)
+
+            # STEP 1B+: the dish's story often continues past the talk-based window (silent finishing,
+            # plating, tasting). Find the finishing steps and the best finished-dish shot.
+            finish = None
+            if profile and und:
+                t0 = time.time()
+                nxt = None
+                sel = (und.get("selectedRecipe") or {})
+                for r in und.get("recipesFound") or []:
+                    if sel and r.get("index") == (sel.get("index", -1) + 1):
+                        nxt = float(r.get("startSec") or dur)
+                try:
+                    finish = find_finish_and_showcase(clip_path, dur, transcript_info["segments"], profile, _call_story_llm_json, search_end=nxt)
+                except Exception as _fe:  # noqa: BLE001
+                    finish = {"error": str(_fe)[:160]}
+                if finish and finish.get("showcase"):
+                    try:
+                        for _try in range(2):  # Gemini can time out under load: one retry
+                            ref_sc = refine_showcase(clip_path, finish["showcase"], profile.get("dishName") or args.title, dur, _call_story_llm_json)
+                            if ref_sc.get("refined"):
+                                break
+                        finish["showcase"] = ref_sc
+                    except Exception:
+                        pass
+                timings[f"finish_finder_{idx}"] = round(time.time() - t0, 1)
+                if finish and finish.get("recipeEndSec"):
+                    win_en = max(win_en, float(finish["recipeEndSec"]))
+                if reel_meta.get("finish") is None:
+                    reel_meta["finish"] = finish
+
+            scenes = detect_clean_scenes(clip_path, dur) if (win_en - win_st) <= 180.0 else []
+            if len(scenes) > 1 or dur >= 5.5:
+                used_scenedetect = True
+            min_start = max(win_st, detect_non_silent_start(ffmpeg, clip_path, has_audio, dur) if win_st <= 0.0 else win_st)
+            span = win_en - win_st
+            if single_clip_mode:
+                n_buckets = 1 if span <= 5.5 else 3 if span <= 12 else 5 if span <= 28 else 7 if span <= 75 else (7 if edit_mode == "quick_reel" else (14 if edit_mode == "chaptered_long" else 11))
+            else:
+                n_buckets = 2 if (dur >= 15.0 and len(valid_clips) <= 3) else 1
+            raw_take_len = min(dur, beat_clip_dur * speed_pref)
+            windows = extract_timeline_windows(ffmpeg, clip_path, win_en, min_start, raw_take_len, scenes=scenes or None, num_buckets=n_buckets)
+            mid_times = [(w_i["startSec"] + w_i["endSec"]) / 2.0 for w_i in windows]
+            visual_telemetry = inspect_visual_semantics_cv2(ffmpeg, clip_path, mid_times)
+
+            # STEP 1C: story director restricted to the chosen recipe + critic loop
+            ai_clips = []
+            if transcript_info.get("hasSpeech") and transcript_info.get("segments"):
+                t0 = time.time()
+                story_res = build_and_verify_story_cut(
+                    ffmpeg=ffmpeg, clip_path=clip_path, clip_name=os.path.basename(orig_clip_path), duration=dur,
+                    raw_segments=transcript_info["segments"], candidate_windows=windows, visual_telemetry=visual_telemetry,
+                    title=args.title, tmpdir=clip_tmp, edit_mode=edit_mode,
+                    recipe_context=profile or None, focus_paragraphs=(und or {}).get("_focusParagraphs") or None,
+                )
+                timings[f"story_{idx}"] = round(time.time() - t0, 1)
+                if story_res and story_res.get("clips"):
+                    ai_clips = story_res["clips"]
+                    story_verif = story_res.get("storyVerification")
+                    for _st in (story_verif or {}).get("mustCoverSteps") or []:
+                        if str(_st).strip().lower() not in {x.lower() for x in all_must_cover}:
+                            all_must_cover.append(str(_st).strip())
+            if not ai_clips:
+                ai_clips = understand_transcript_and_clip_moments(
+                    clip_name=os.path.basename(orig_clip_path), duration=dur, transcript_info=transcript_info,
+                    candidate_windows=windows, visual_telemetry=visual_telemetry, title=args.title, ffmpeg=ffmpeg,
+                    clip_path=clip_path, edit_mode=edit_mode,
+                )
+            if ai_clips and profile and und and reel_meta["template"] is None and (blueprint_idx is None or idx == blueprint_idx):
+                vibe0 = und.get("vibe") or {}
+                tpl_key = choose_template(vibe0, f"{os.path.basename(orig_clip_path)}|{round(dur)}", cfg)
+                # (the "fun moment" finder of the retired catchy style is no longer used: no inserted jokes)
+                ai_clips, bp_actions = enforce_blueprint(ai_clips, finish if (finish and not finish.get("error")) else None,
+                                                         tpl_key, transcript_info["segments"], dur)
+                copy_res = factcheck_and_write_hook(ai_clips, dish_hint or profile.get("dishName") or args.title, tpl_key, vibe0,
+                                                    _call_story_llm_json, language)
+                if not REEL_TEMPLATES[tpl_key]["headline"]:
+                    copy_res["headline"] = ""
+                reel_meta.update({"template": tpl_key, "blueprintActions": bp_actions, "copy": copy_res})
+            chosen_windows = ai_clips if (transcript_info.get("hasSpeech") and ai_clips) else [
+                {
+                    "startSec": windows[w_i]["startSec"], "endSec": windows[w_i]["endSec"],
+                    "caption": ai_clips[w_i]["caption"] if (ai_clips and w_i < len(ai_clips)) else windows[w_i]["visualCue"],
+                    "fromTranscript": False, "stage": windows[w_i]["stage"], "motionScore": windows[w_i]["motionScore"],
+                }
+                for w_i in range(len(windows))
+            ]
+
+            # The closing talk (taste, winter, weddings...) is kept whole: every line the cook says in it, nothing chosen out
+            kept_segs = transcript_info.get("segments") or []
+            if idx in closing_set and kept_segs:
+                c_a = max(0.0, float(kept_segs[0]["start"]) - 0.3)
+                c_b = min(dur, float(kept_segs[-1]["end"]) + 0.8)
+                if c_b - c_a >= 2.0:
+                    ws_c = words_in_range(kept_segs, c_a, c_b)
+                    chosen_windows = [{
+                        "startSec": round(c_a, 2), "endSec": round(c_b, 2), "stepTitle": "", "caption": "",
+                        "fromTranscript": True, "wordTimings": ws_c, "spokenText": " ".join(w["word"] for w in ws_c),
+                        "stage": "REACTION_REVEAL", "beat": "OUTRO", "motionScore": 0.6, "excitementScore": 0.9,
+                        "roiX": 0.5, "addedBy": "closing_talk"}]
+
+            # Steps that are clearly visible but were never picked (e.g. grinding in the mixer): look at the unused footage
+            if dur >= 20.0 and idx not in closing_set and str(cfg.get("findMissingSteps", True)).lower() not in ("false", "0", "off"):
+                t0 = time.time()
+                try:
+                    miss = find_missing_visual_steps(
+                        clip_path, dur, [(float(w["startSec"]), float(w["endSec"])) for w in chosen_windows],
+                        [str(w.get("stepTitle") or w.get("caption") or "") for w in chosen_windows], dish_hint or args.title,
+                        _call_story_llm_json, 0.0, dur, notes_all, must_include)
+                except Exception as _me:  # noqa: BLE001
+                    miss = []
+                for m in miss:
+                    ws_m = words_in_range(transcript_info.get("segments") or [], m["startSec"], m["endSec"])
+                    chosen_windows.append({
+                        "startSec": m["startSec"], "endSec": m["endSec"], "stepTitle": m["title"], "caption": m["title"],
+                        "fromTranscript": bool(ws_m), "wordTimings": ws_m, "spokenText": " ".join(w["word"] for w in ws_m),
+                        "stage": "RECIPE_STEP", "beat": "STEP", "isSilentVisual": not ws_m, "motionScore": 0.8,
+                        "excitementScore": 0.6, "roiX": 0.5, "addedBy": "visual_step_finder"})
+                if miss:
+                    head = [w for w in chosen_windows if w.get("beat") == "HOOK"]
+                    tail = [w for w in chosen_windows if w.get("beat") in ("SHOWCASE",)]
+                    mid = sorted([w for w in chosen_windows if w.get("beat") not in ("HOOK", "SHOWCASE")], key=lambda w: float(w["startSec"]))
+                    chosen_windows = head + mid + tail
+                missing_steps_log.append({"clipName": os.path.basename(orig_clip_path), "added": miss, "sec": round(time.time() - t0, 1)})
+
+            for w_idx, win in enumerate(chosen_windows):
+                start_t = float(win["startSec"])
+                end_t = float(win["endSec"])
+                floor_len = 2.8 if (dur - start_t) >= 2.8 else 1.8  # every shot stays long enough to be understood
+                actual_raw_dur = round(max(floor_len, min(dur - start_t, end_t - start_t)), 2)
+                out_seg_dur = round(max(1.8, actual_raw_dur * float(win.get("slowFactor", 1.0) or 1.0) / speed_pref), 2)
+                custom_override = custom_caps[idx].strip() if (idx < len(custom_caps) and str(custom_caps[idx]).strip() and len(chosen_windows) == 1) else None
+                sound_cue, sound_rms = analyze_audio_sound(ffmpeg, clip_path, start_t, actual_raw_dur) if has_audio else (None, 0.0)
+                step_title = custom_override or win.get("stepTitle") or win.get("caption")
+                if win.get("beat") == "HOOK":
+                    step_title = ""
+                else:
+                    if not step_title and not win.get("fromTranscript"):
+                        step_title = try_vision_caption(ffmpeg, clip_path, start_t + actual_raw_dur / 2.0)
+                    step_title = step_title or sound_cue or f"Step {len(candidates) + 1}"
+                words = []
+                for wt in (win.get("wordTimings") or []):
+                    ws = wt.get("start", start_t + float(wt.get("relStart", 0.0)))
+                    we = wt.get("end", start_t + float(wt.get("relEnd", 0.2)))
+                    words.append({"word": wt["word"], "start": float(ws), "end": float(we)})
+                candidates.append({
+                    "origIndex": idx, "clipPath": clip_path, "clipName": os.path.basename(orig_clip_path), "clipTotalDur": dur,
+                    "stage": win.get("stage") or ("RECIPE_STEP" if win.get("fromTranscript") else f"Stage {w_idx + 1}"),
+                    "hasAudio": has_audio, "soundRms": sound_rms, "vw": vw, "vh": vh,
+                    "startSec": start_t, "endSec": round(start_t + actual_raw_dur, 2), "actualRawDur": actual_raw_dur, "outSegDur": out_seg_dur,
+                    "motionScore": float(win.get("motionScore", 0.90)),
+                    "soundDetected": sound_cue or ("Spoken narration" if win.get("fromTranscript") else ("Silent clip" if not has_audio else "Ambient audio")),
+                    "scenes": scenes, "beatAligned": True, "caption": step_title, "stepTitle": step_title,
+                    "spokenText": win.get("spokenText", ""), "words": words,
+                    "excitementScore": float(win.get("excitementScore", 0.55)), "fromTranscript": bool(win.get("fromTranscript")),
+                    "isSilentVisual": bool(win.get("isSilentVisual", False)), "roiX": float(win.get("roiX", 0.50)),
+                    "brollStartSec": win.get("brollStartSec"), "brollDurSec": win.get("brollDurSec"),
+                    "narrativeRole": win.get("narrativeRole", ""),
+                    "beat": win.get("beat", ""), "muteVoice": bool(win.get("muteVoice", False)),
+                    "slowFactor": float(win.get("slowFactor", 1.0) or 1.0),
+                    "addedBy": win.get("addedBy", ""),
+                })
+
+        if not candidates:
+            raise RuntimeError("No valid input clips found")
+
+        # Plain single-flow story (default): no hook beats. The first clip introduces the dish, the rest are steps in
+        # recording order, the finished dish closes the video.
+        tpl_used = reel_meta.get("template") or "recipe_story"
+        if not REEL_TEMPLATES.get(tpl_used, {}).get("teaser"):
+            for k_c, c in enumerate(candidates):
+                if c.get("beat") in ("SHOWCASE", "TASTE"):
+                    continue
+                if "HOOK" in str(c.get("stage", "")).upper() or c.get("beat") == "HOOK":
+                    c["stage"] = "INTRO" if k_c == 0 else "RECIPE_STEP"
+                    c["beat"] = "INTRO" if k_c == 0 else "STEP"
+                elif c.get("beat") == "INTRO" and k_c > 0:
+                    c["beat"] = "STEP"
+                elif "FUNNY" in str(c.get("stage", "")).upper() or "JOKE" in str(c.get("stage", "")).upper():
+                    c["stage"], c["beat"] = "RECIPE_STEP", "STEP"
+            if candidates[0].get("beat") not in ("SHOWCASE", "TASTE"):
+                candidates[0]["beat"] = "INTRO"
+            # the cook's closing talk about the finished dish (taste, weddings, winter) plays after the showcase
+            for c in candidates:
+                if c.get("origIndex") in closing_set and c.get("beat") not in ("SHOWCASE",):
+                    c["beat"], c["stepTitle"] = "OUTRO", ""
+            # the finished dish closes the cooking story; the closing talk (if any) follows it
+            candidates = ([c for c in candidates if c.get("beat") not in ("SHOWCASE", "OUTRO")]
+                          + [c for c in candidates if c.get("beat") == "SHOWCASE"] + [c for c in candidates if c.get("beat") == "OUTRO"])
+
+        # Pacing: jump-cut dead air (>1 s pauses) inside spoken clips
+        if bool(cfg.get("jumpCuts", True)):
+            _before = len(candidates)
+            candidates = [p for c in candidates for p in split_dead_air(c, speed_pref, min_gap=1.6, keep=0.4)]
+            timings["jumpCutsAdded"] = len(candidates) - _before
+        # Long shots of one repeated action are condensed: silent stretches are cut, every spoken word and the start of
+        # each technique stay (no shot runs much longer than max_shot unless the cook is talking all through it)
+        _before = len(candidates)
+        candidates = [p for c in candidates for p in condense_long_shot(c, speed_pref, max_shot)]
+        timings["condensedPieces"] = len(candidates) - _before
+        # the same moment must not play twice (a finder window over a shot that is already in the cut)
+        deduped = []
+        for c in candidates:
+            a, b = float(c["startSec"]), float(c["endSec"])
+            dup = None
+            for d in deduped:
+                if d["clipPath"] == c["clipPath"]:
+                    ov = min(b, float(d["endSec"])) - max(a, float(d["startSec"]))
+                    if ov > 0.6 * min(b - a, float(d["endSec"]) - float(d["startSec"])):
+                        dup = d
+                        break
+            if dup is None:
+                deduped.append(c)
+            elif c.get("beat") in ("SHOWCASE", "OUTRO") and dup.get("beat") not in ("SHOWCASE", "OUTRO"):
+                deduped[deduped.index(dup)] = c  # keep the showcase / closing copy, it carries the ending
+        timings["duplicatesRemoved"] = len(candidates) - len(deduped)
+        candidates = deduped
+
+        # STAGE 1D: style plan from vibe + explicit user choices
+        vibe = (understanding or {}).get("vibe")
+        style_plan = build_style_plan(vibe, cfg, fmt, language)
+        look = style_plan["colorLookParams"]
+        dish = project.get("dish") or ((understanding or {}).get("profile") or {}).get("dishName") or ""
+        display_title = dish if (_is_default_title(args.title) and dish and dish.lower() != "recipe") else args.title
+
+        # STAGE 2: duration plan (story-verified clips are kept whole; drop rather than truncate when too long)
+        xfade_nominal = 0.30
+        if story_verif:
+            est_total = round(max(10.0, sum(c["outSegDur"] for c in candidates)), 1)
+            dur_decision = {"selectedIndices": list(range(len(candidates))), "recommendedTotalSec": est_total,
+                            "durationReason": f"Story critic kept all {len(candidates)} complete step clips (~{est_total}s)."}
+        else:
+            dur_decision = decide_target_duration_and_segments(
+                candidates=candidates, num_input_clips=len(kept_idx), total_input_dur=total_raw_input_dur, fmt=fmt,
+                speed_pref=speed_pref, title=args.title, target_dur_override=target_dur_override, edit_mode=edit_mode,
+            )
+        analyzed = [candidates[i] for i in dur_decision["selectedIndices"]]
+        if story_verif and not target_dur_override:
+            is_wide = fmt == "HORIZONTAL_16_9"
+            max_cap = (80.0 if is_wide else 70.0) if edit_mode == "quick_reel" else ((260.0 if is_wide else 200.0) if edit_mode == "chaptered_long" else (165.0 if is_wide else 140.0))
+            # Too long: drop the least essential clips (never the hook / reveal), never cut words off.
+            while sum(c["outSegDur"] for c in analyzed) > max_cap * 1.1 and len(analyzed) > 4:
+                droppable = [i for i, c in enumerate(analyzed) if i != 0 and c.get("beat") not in ("HOOK", "INTRO", "SHOWCASE", "TASTE")
+                             and c.get("addedBy") not in ("finish_finder", "visual_step_finder", "closing_talk") and c.get("beat") != "OUTRO" and "HOOK" not in c["stage"]]
+                if not droppable:
+                    break
+                worst = min(droppable, key=lambda i: (analyzed[i]["excitementScore"] + (0.3 if analyzed[i]["stage"] == "RECIPE_STEP" else 0.0)))
+                analyzed.pop(worst)
+        else:
+            target_total_sec = dur_decision["recommendedTotalSec"]
+            desired_per_seg = (target_total_sec + max(0, len(analyzed) - 1) * xfade_nominal) / float(max(1, len(analyzed)))
+            for idx_a, item in enumerate(analyzed):
+                if item.get("fromTranscript"):
+                    continue  # spoken clips keep their natural length
+                next_cap = item["clipTotalDur"]
+                if idx_a + 1 < len(analyzed) and analyzed[idx_a + 1]["clipPath"] == item["clipPath"]:
+                    next_cap = max(item["startSec"] + 1.8, analyzed[idx_a + 1]["startSec"] - 0.05)
+                raw_avail = max(1.8, next_cap - item["startSec"])
+                target_raw = min(raw_avail, max(3.0, min(6.0, desired_per_seg)) * speed_pref)
+                item["outSegDur"] = round(max(1.8, target_raw / speed_pref), 2)
+                item["actualRawDur"] = round(min(raw_avail, item["outSegDur"] * speed_pref), 2)
+                item["endSec"] = round(item["startSec"] + item["actualRawDur"], 2)
+
+        allow_reorder = smart_sequence and not single_clip_mode and tpl_used != "recipe_story"
+        editing_plan = build_studio_editing_plan(analyzed, {"colorLook": style_plan["colorLook"], "transition": "auto_mix"}, display_title, smart_sequence=allow_reorder)
+        editing_plan["recommendedTotalSec"] = dur_decision["recommendedTotalSec"]
+        editing_plan["durationReason"] = dur_decision["durationReason"]
+        editing_plan["totalRawInputSec"] = round(total_raw_input_dur, 2)
+        ordered_items = [analyzed[i] for i in editing_plan["orderedIndices"]]
+        # Final step titles from one frame per shot + what is said, true to THIS dish (silent shots used to get
+        # generic vision guesses like "Frying meat in pan")
+        t0 = time.time()
+        try:
+            retitle_report = retitle_shots(ordered_items, dish or display_title, _call_story_llm_json)
+        except Exception as _rt:  # noqa: BLE001
+            retitle_report = {"error": str(_rt)[:120]}
+        timings["retitle"] = round(time.time() - t0, 1)
+        # captions: a line nobody can understand (garbled recognition) and script the reader cannot read (a Devanagari
+        # line left in Roman captions) are not shown - the cook's audio stays
+        roman_caps = str(language).lower() != "hi"
+        hidden_words = 0
+        for it in ordered_items:
+            rng = caption_hidden.get(it.get("clipPath")) or []
+            keep_w = []
+            for cw in it.get("words") or []:  # (not "w": w / h are the frame size further down)
+                ws_, we_ = float(cw.get("start", 0.0)), float(cw.get("end", 0.0))
+                mid = (ws_ + we_) / 2.0
+                if any(ra - 0.05 <= mid <= rb + 0.05 for ra, rb in rng) or (roman_caps and re.search(r"[\u0900-\u097F]", str(cw.get("word", "")))):
+                    hidden_words += 1
+                    continue
+                keep_w.append(cw)
+            it["words"] = keep_w
+        timings["captionWordsHidden"] = hidden_words
+        sections = []
+        for pos, it in enumerate(ordered_items):
+            sec = stage_to_section(it["stage"])
+            if pos == 0 and sec == "PROCESS" and it.get("beat") == "HOOK":
+                sec = "HOOK"
+            sections.append(sec)
+        planned_transitions = plan_transitions(sections, style_plan)
+        for i_t in range(1, len(ordered_items)):
+            if ordered_items[i_t].get("jumpCut"):
+                planned_transitions[i_t - 1] = "cut"
+        editing_plan["transitions"] = planned_transitions
+        editing_plan["sections"] = sections
