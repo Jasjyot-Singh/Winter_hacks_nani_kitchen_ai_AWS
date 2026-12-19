@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nani's Recording Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23EA580C'/%3E%3Ccircle cx='32' cy='32' r='12' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">●</span> Nani's Recording Studio <small>local</small></div>
+  <div class="out" title="Where every take is saved">📁 <span id="outDir">…</span></div>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="preview" id="preview">
+      <img id="live" alt="Live camera preview">
+      <div class="nofeed" id="noFeed">📷 Waiting for the camera…<small id="camErr"></small></div>
+      <div class="rec-badge" id="recBadge"><i></i> REC <b id="recTime">00:00</b> · <span id="recName"></span></div>
+    </div>
+
+    <div class="controls">
+      <button class="big-rec" id="recBtn" disabled><span class="dot"></span><span id="recLabel">Start recording</span></button>
+      <div class="rec-hint" id="recHint">Connecting to the boards…</div>
+      <div class="cam-tools" id="camTools">
+        <button id="flashBtn">💡 Turn light on</button>
+        <button id="rotBtn">⟳ Rotate</button>
+        <label>Size <select id="sizeSel"><option value="0">320×240</option><option value="1">480×320</option><option value="2">640×480</option></select></label>
+        <label>Quality <select id="qualSel"><option value="6">High</option><option value="10" selected>Normal</option><option value="14">Light</option></select></label>
+      </div>
+    </div>
+  </section>
+
+  <aside class="devices">
+    <div class="dev" id="camCard">
+      <div class="dev-head"><span class="led" id="camLed"></span><b>Camera</b><span class="port" id="camPort">-</span></div>
+      <div class="dev-line" id="camLine">Not connected</div>
+      <div class="dev-actions"><select id="camPortSel"></select><button data-reconnect="camera">Reconnect</button></div>
+    </div>
+    <div class="dev" id="micCard">
+      <div class="dev-head"><span class="led" id="micLed"></span><b>Mic</b><span class="port" id="micPort">-</span></div>
+      <div class="meter"><i id="micMeter"></i><em id="micPeak"></em></div>
+      <div class="dev-line" id="micLine">Not connected</div>
+      <label class="gain">Mic gain <input type="range" id="gain" min="0" max="8" value="3"><b id="gainVal">3</b></label>
+      <div class="dev-actions"><select id="micPortSel"></select><button data-reconnect="mic">Reconnect</button></div>
+    </div>
+    <p class="note">Mic on one USB port, camera on the other. Close the Arduino Serial Monitor before recording - it blocks the ports.</p>
+  </aside>
+
+  <section class="list">
+    <div class="list-head"><h2>Recordings</h2><span id="count"></span></div>
+    <div id="items" class="items"><p class="empty">No takes yet - press <b>Start recording</b>.</p></div>
+  </section>
+</main>
+
+<div class="modal" id="player" hidden>
+  <div class="sheet">
+    <div class="sheet-head"><b id="plTitle"></b><button id="plClose" aria-label="Close">✕</button></div>
+    <div class="tabs" id="plTabs"></div>
+    <div class="pl-body" id="plBody"></div>
+    <div class="pl-file" id="plFile"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>
