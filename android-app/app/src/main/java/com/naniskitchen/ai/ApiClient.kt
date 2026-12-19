@@ -798,3 +798,9 @@ object ApiClient {
 
     private fun parseClip(o: JSONObject) = EditorClip(
         clipId = o.optString("clipId"),
+        title = o.optString("title"),
+        filename = o.optString("filename"),
+        source = o.optString("source"),
+        videoUrl = rewriteMediaUrl(o.optString("videoUrl"))
+    )
+}
