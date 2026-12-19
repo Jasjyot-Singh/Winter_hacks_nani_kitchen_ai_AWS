@@ -355,3 +355,359 @@ def enforce_blueprint(clips: list, finish: dict | None, template_key: str, segme
         clips.append({"startSec": fs["start"], "endSec": fs["end"], "stage": "RECIPE_STEP", "stepTitle": fs["title"],
                       "caption": fs["title"], "spokenText": " ".join(w["word"] for w in ws), "wordTimings": ws,
                       "fromTranscript": bool(ws), "isSilentVisual": not ws, "excitementScore": 0.6, "roiX": 0.5,
+                      "beat": "STEP", "addedBy": "finish_finder"})
+        actions.append(f"added finishing step '{fs['title']}' at {fs['start']:.0f}s")
+
+    # keep chronological order of the story (single source video)
+    clips.sort(key=lambda c: float(c["startSec"]))
+
+    # 2) tasting (only if real)
+    ta = finish.get("tasting")
+    if ta and not any(_overlap(ta["start"], ta["end"], c["startSec"], c["endSec"]) > 1.0 for c in clips):
+        ws = words_in_range(segments, ta["start"], ta["end"])
+        clips.append({"startSec": ta["start"], "endSec": ta["end"], "stage": "TASTE", "stepTitle": "The taste test",
+                      "caption": "The taste test", "spokenText": " ".join(w["word"] for w in ws), "wordTimings": ws,
+                      "fromTranscript": bool(ws), "isSilentVisual": not ws, "excitementScore": 0.8, "roiX": 0.5,
+                      "beat": "TASTE", "addedBy": "finish_finder"})
+        actions.append(f"added real tasting moment at {ta['start']:.0f}s")
+    elif ta:
+        for c in clips:
+            if _overlap(ta["start"], ta["end"], c["startSec"], c["endSec"]) > 1.0:
+                c["stage"], c["beat"] = "TASTE", "TASTE"
+
+    # 3) SHOWCASE: compulsory, always last
+    sc = finish.get("showcase")
+    if sc:
+        clips = [c for c in clips if _overlap(sc["start"], sc["end"], c["startSec"], c["endSec"]) < 0.6 * (sc["end"] - sc["start"])]
+        slow = bool(sc.get("slowmo"))
+        ws = [] if slow else words_in_range(segments, sc["start"], sc["end"])
+        clips.append({"startSec": sc["start"], "endSec": sc["end"], "stage": "SHOWCASE", "stepTitle": "The final dish",
+                      "caption": "The final dish", "spokenText": " ".join(w["word"] for w in ws), "wordTimings": ws,
+                      "fromTranscript": bool(ws), "isSilentVisual": not ws, "excitementScore": 0.95, "roiX": 0.5,
+                      "beat": "SHOWCASE", "addedBy": "blueprint", "muteVoice": slow,
+                      "slowFactor": round(max(1.0, min(2.2, 3.8 / max(0.8, sc["end"] - sc["start"]))), 2) if slow else 1.0})
+        actions.append(f"showcase of the finished dish at {sc['start']:.0f}s placed at the end")
+    else:
+        actions.append("WARNING: no finished-dish shot found - the last clip is used as payoff")
+        if clips:
+            clips[-1]["beat"] = "SHOWCASE?"
+
+    # 4) HOOK: cold-open teaser of the finished dish (template-dependent)
+    if tpl["teaser"] and sc:
+        mid = (sc["start"] + sc["end"]) / 2.0
+        t0 = max(0.0, mid - 0.85)
+        clips.insert(0, {"startSec": round(t0, 2), "endSec": round(t0 + 1.7, 2), "stage": "HOOK_TEASER",
+                         "stepTitle": "", "caption": "", "spokenText": "", "wordTimings": [], "fromTranscript": False,
+                         "isSilentVisual": True, "muteVoice": True, "excitementScore": 1.0, "roiX": 0.5,
+                         "beat": "HOOK", "addedBy": "blueprint"})
+        actions.append("cold-open teaser (1.7 s of the finished dish) added as hook")
+
+    # beats for the rest
+    for i, c in enumerate(clips):
+        if c.get("beat"):
+            continue
+        st = str(c.get("stage", "")).upper()
+        if i <= 1 and "HOOK" in st:
+            c["beat"] = "INTRO"
+        elif "TIP" in st or "SECRET" in st:
+            c["beat"] = "TIP"
+        elif "FUN" in st or "JOKE" in st or "MOMENT" in st:
+            c["beat"] = "MOMENT"
+        else:
+            c["beat"] = "STEP"
+    first_real = next((c for c in clips if c.get("beat") != "HOOK"), None)
+    if first_real is not None and first_real.get("beat") == "STEP":
+        first_real["beat"] = "INTRO"
+    return clips, actions
+
+
+# ------------------------------------------------------------------------------------------
+# Fact-check titles + hook copywriting (one LLM call)
+# ------------------------------------------------------------------------------------------
+def factcheck_and_write_hook(clips: list, dish: str, template_key: str, vibe: dict | None, llm_fn,
+                             language: str = "en") -> dict:
+    rows = []
+    for i, c in enumerate(clips):
+        if c.get("beat") == "HOOK":
+            continue
+        rows.append({"i": i, "beat": c.get("beat"), "title": c.get("stepTitle", ""), "said": str(c.get("spokenText", ""))[:220],
+                     "silentVisual": bool(c.get("isSilentVisual"))})
+    tpl = TEMPLATES.get(template_key, TEMPLATES["story_led"])
+    sys_msg = (
+        "You are the head editor of a food Instagram account.\n"
+        "TASK A - FACT CHECK: each clip has an on-screen step title. The dish name is known to be correct. Change a "
+        "title ONLY if it claims something clearly false for that clip: an action that does not happen (e.g. 'Taste test' "
+        "when nobody tastes), a wrong or never-used ingredient. Otherwise keep it exactly. Every title must name a cooking "
+        "action or moment (verb + object, 2-5 words, e.g. 'Toast the black pepper'); never use a quote or filler like "
+        "'Time is up' / 'Okay let's go'. For silentVisual clips the title describes the visible action and is fine. "
+        "The INTRO clip may simply be the dish name.\n"
+        + ("TASK B - HOOK: write `headline` (3-7 words) shown in the first 2.5 s, using ONE proven formula: "
+           + "; ".join(HOOK_FORMULAS) +
+           ". It must be true to this video, specific to the dish, no clickbait lies, no hashtags, max 1 emoji.\n"
+           if tpl["headline"] else
+           "TASK B - INTRO: write `intro`, ONE plain sentence (6-14 words) shown under the dish name at the start, giving "
+           "the viewer a little background: what is being made and what goes into it or when it is made (e.g. 'A winter "
+           "classic - fresh red carrots slow-cooked in milk and ghee'). Only facts from these clips, no hype, no emoji, "
+           "no hashtags. Leave `headline` empty.\n")
+        + (f"TASK C - `cta` (2-5 words) for the end card, in the spirit of '{tpl['cta']}'. " if tpl["cta"] else "TASK C - leave `cta` empty. ")
+        + f"Write in language code '{language}'.\n"
+        "Return ONLY JSON: {\"titles\":[{\"i\":0,\"title\":\"...\",\"changed\":false,\"why\":\"\"}],"
+        "\"headline\":\"...\",\"intro\":\"...\",\"hookFormula\":\"...\",\"cta\":\"...\"}"
+    )
+    user = json.dumps({"dish": dish, "mood": (vibe or {}).get("mood"), "template": template_key, "clips": rows}, ensure_ascii=False)
+    res, src = llm_fn(sys_msg, user)
+    out = {"source": src, "changedTitles": [], "headline": "", "intro": "", "cta": tpl["cta"], "hookFormula": ""}
+    if not res:
+        return out
+    for t in res.get("titles") or []:
+        try:
+            i = int(t.get("i"))
+        except Exception:
+            continue
+        if 0 <= i < len(clips) and str(t.get("title", "")).strip():
+            new = str(t["title"]).strip()[:40]
+            if new != clips[i].get("stepTitle"):
+                out["changedTitles"].append({"from": clips[i].get("stepTitle"), "to": new, "why": str(t.get("why", ""))[:80]})
+                clips[i]["stepTitle"] = clips[i]["caption"] = new
+    out["headline"] = str(res.get("headline", "")).strip()[:60] if tpl["headline"] else ""
+    out["intro"] = re.sub(r"[#\U0001F300-\U0001FAFF\u2600-\u27BF]", "", str(res.get("intro", ""))).strip()[:110]
+    out["hookFormula"] = str(res.get("hookFormula", ""))[:60]
+    if tpl["cta"] and str(res.get("cta", "")).strip():
+        out["cta"] = str(res["cta"]).strip()[:36]
+    return out
+
+
+# ------------------------------------------------------------------------------------------
+# Verification checklist ("is everything important in this reel?")
+# ------------------------------------------------------------------------------------------
+def verify_reel_plan(items: list, timeline: list, total_dur: float, dish: str, must_cover: list, headline: str,
+                     title_shown: bool, llm_fn=None) -> dict:
+    """items: ordered candidate dicts (with beat, stepTitle, spokenText); timeline: [{tStart,tEnd}] same order."""
+    checks = []
+    beats = [it.get("beat") for it in items]
+    # `headline` carries the intro / background line in the plain recipe-story style
+    bg_ok = bool(headline) or any(it.get("beat") == "INTRO" and it.get("fromTranscript") for it in items[:2])
+    checks.append({"name": "Intro gives background of the dish", "passed": bool(bg_ok),
+                   "detail": ("intro line: " + headline) if headline else "spoken intro by the cook"})
+    intro_ok = title_shown or any(_tokens(dish) & _tokens(it.get("spokenText", "")) for it, tl in zip(items, timeline) if tl["tStart"] < 10)
+    checks.append({"name": "Intro: dish named in the first 10 s", "passed": bool(intro_ok), "detail": dish})
+    sc_idx = [i for i, b in enumerate(beats) if b == "SHOWCASE"]
+    sc_ok = bool(sc_idx) and timeline[sc_idx[-1]]["tStart"] >= 0.6 * total_dur and (timeline[sc_idx[-1]]["tEnd"] - timeline[sc_idx[-1]]["tStart"]) >= 2.5
+    checks.append({"name": "Finished dish showcased at the end", "passed": bool(sc_ok),
+                   "detail": f"{timeline[sc_idx[-1]]['tStart']:.1f}s" if sc_idx else "no showcase shot found in the footage"})
+    steps = [it for it in items if it.get("beat") in ("STEP", "INTRO", "TIP")]
+    checks.append({"name": "At least 3 recipe steps", "passed": len(steps) >= 3, "detail": f"{len(steps)} step clips"})
+
+    coverage = None
+    if llm_fn and must_cover:
+        plan = [{"title": it.get("stepTitle"), "said": str(it.get("spokenText", ""))[:200], "beat": it.get("beat"),
+                 "silentVisual": bool(it.get("isSilentVisual"))} for it in items if it.get("beat") != "HOOK"]
+        res, _ = llm_fn(
+            "You verify a planned cooking reel. For each MUST-COVER step say if the plan shows it (by title or what is "
+            "said). unsupportedTitles = ONLY titles that claim something contradicted by what is said in that clip "
+            "(silentVisual clips are visual descriptions and are acceptable; plain action titles are acceptable). "
+            "Return ONLY JSON: {\"steps\":[{\"step\":\"...\",\"covered\":true}],\"unsupportedTitles\":[\"...\"]}",
+            json.dumps({"dish": dish, "mustCover": must_cover, "plan": plan}, ensure_ascii=False),
+        )
+        if res:
+            st = res.get("steps") or []
+            covered = [s for s in st if s.get("covered")]
+            coverage = {"covered": len(covered), "total": len(st), "missing": [s.get("step") for s in st if not s.get("covered")][:6],
+                        "unsupportedTitles": (res.get("unsupportedTitles") or [])[:5]}
+            checks.append({"name": f"Must-cover steps present ({len(covered)}/{len(st)})", "passed": len(st) == 0 or len(covered) >= max(1, len(st) - 1),
+                           "detail": "; ".join(coverage["missing"]) or "all covered"})
+            checks.append({"name": "Titles supported by footage", "passed": not coverage["unsupportedTitles"],
+                           "detail": "; ".join(map(str, coverage["unsupportedTitles"])) or "ok"})
+    last = items[-1] if items else {}
+    end_ok = last.get("beat") == "SHOWCASE" or str(last.get("spokenText", "")).strip().endswith((".", "!", "?"))
+    checks.append({"name": "Ends cleanly (no cut mid-sentence)", "passed": bool(end_ok), "detail": last.get("beat", "")})
+    required = {"Intro gives background of the dish", "Intro: dish named in the first 10 s", "Finished dish showcased at the end"}
+    return {"passed": all(c["passed"] for c in checks), "requiredBeatsPassed": all(c["passed"] for c in checks if c["name"] in required),
+            "checks": checks, "coverage": coverage}
+
+
+def verify_showcase_visual(final_path: str, total_dur: float, dish: str, llm_fn) -> dict | None:
+    """Post-render: is the finished dish actually visible in the last seconds?"""
+    if not os.environ.get("GEMINI_API_KEY"):
+        return None
+    times = [max(0.0, total_dur - x) for x in (5.0, 3.6, 2.4, 1.2)]
+    sheet = _frame_sheet(final_path, times, cols=4, tile_w=200)
+    if not sheet:
+        return None
+    res, src = llm_fn(
+        f"These are the last frames of a cooking reel about \"{dish}\". Is the FINISHED dish clearly visible? "
+        "Return ONLY JSON: {\"finishedDishVisible\":true,\"appetising\":8,\"note\":\"...\"}",
+        f"Dish: {dish}", inline_images=[sheet])
+    if not res or not str(src).startswith("gemini"):
+        return None
+    return {"finishedDishVisible": bool(res.get("finishedDishVisible")), "appetising": res.get("appetising"),
+            "note": str(res.get("note", ""))[:140], "source": src}
+
+
+# ------------------------------------------------------------------------------------------
+# Final shot titles (all clips): one numbered frame per shot + what is said -> titles true to THIS dish
+# ------------------------------------------------------------------------------------------
+def _numbered_sheet(shots: list, cols: int = 4, tile_w: int = 230) -> str | None:
+    try:
+        import cv2
+    except Exception:
+        return None
+    tiles, caps = [], {}
+    for n, (path, t) in enumerate(shots):
+        cap = caps.get(path)
+        if cap is None:
+            cap = caps[path] = cv2.VideoCapture(path)
+        cap.set(cv2.CAP_PROP_POS_MSEC, float(t) * 1000.0)
+        ok, fr = cap.read()
+        if not ok or fr is None:
+            fr = np.zeros((tile_w * 16 // 9, tile_w, 3), np.uint8)
+        h, w = fr.shape[:2]
+        fr = cv2.resize(fr, (tile_w, max(1, int(h * tile_w / max(1, w)))))
+        cv2.rectangle(fr, (0, 0), (46, 30), (0, 0, 0), -1)
+        cv2.putText(fr, str(n), (5, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 2)
+        tiles.append(fr)
+    for c in caps.values():
+        c.release()
+    if not tiles:
+        return None
+    th = max(t.shape[0] for t in tiles)
+    tiles = [cv2.copyMakeBorder(t, 0, th - t.shape[0], 0, 0, cv2.BORDER_CONSTANT) for t in tiles]
+    while len(tiles) % cols:
+        tiles.append(np.zeros_like(tiles[0]))
+    rows = [np.hstack(tiles[i:i + cols]) for i in range(0, len(tiles), cols)]
+    ok, buf = cv2.imencode(".jpg", np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 78])
+    return base64.b64encode(buf.tobytes()).decode("ascii") if ok else None
+
+
+def retitle_shots(items: list, dish: str, llm_fn) -> dict:
+    """In place: sets stepTitle/caption of every STEP / INTRO shot. Returns a report."""
+    rep = {"changed": [], "source": "none"}
+    if llm_fn is None or not items:
+        return rep
+    shots, rows = [], []
+    for n, it in enumerate(items):
+        mid = (float(it["startSec"]) + float(it.get("endSec", it["startSec"] + 2))) / 2.0
+        shots.append((it["clipPath"], mid))
+        said = " ".join(str(w.get("word", "")) for w in (it.get("words") or []))[:160]
+        rows.append({"n": n, "beat": it.get("beat") or "STEP", "current": it.get("stepTitle") or "", "said": said})
+    sheet = _numbered_sheet(shots)
+    system = (
+        f"These are the shots of a home cooking video making {dish or 'a dish'}, in order; the attached image shows one "
+        "numbered frame per shot. Write the on-screen step title for every shot:\n"
+        "- 2-5 plain words naming the cooking action you can SEE (and hear in 'said'), e.g. 'Wash and peel the carrots', "
+        "'Grate the carrots', 'Roast in ghee', 'Add milk', 'Cook on low flame', 'Add sugar', 'Add dry fruits', 'Serve'.\n"
+        f"- Must be true for making {dish or 'this dish'}: never name food that is not in this dish (no meat, no sauce, "
+        "no vegetables that are not there) and never guess ingredients you cannot see or hear.\n"
+        "- Look at EACH frame on its own: a new ingredient going in (milk, sugar, khoya, dry fruits), covering / uncovering, "
+        "roasting, grinding are different steps with different titles. Only shots that truly show the same action may "
+        "share a title.\n"
+        "- The INTRO and OUTRO shots get an empty title. Keep the SHOWCASE title as it is.\n"
+        "Return ONLY JSON: {\"titles\":[{\"n\":0,\"title\":\"...\"}]}"
+    )
+    try:
+        if not sheet:
+            return {"changed": [], "source": "no frames"}
+        res, src = llm_fn(system, json.dumps({"dish": dish, "shots": rows}, ensure_ascii=False), inline_images=[sheet], vision_only=True)
+    except Exception as e:  # noqa: BLE001
+        return {"changed": [], "source": f"error: {str(e)[:80]}"}
+    rep["source"] = str(src)
+    got = [t for t in (res or {}).get("titles") or [] if isinstance(t, dict)]
+    # a lazy answer puts one title on most shots ("Add grated carrots" x14): keep the existing titles then
+    step_ns = [n for n, it in enumerate(items) if it.get("beat") not in ("INTRO", "OUTRO", "SHOWCASE", "TASTE")]
+    new_titles = [str(t.get("title") or "").strip().lower() for t in got if str(t.get("n", "")).isdigit() and int(t["n"]) in step_ns]
+    old_distinct = len({str(items[n].get("stepTitle") or "").strip().lower() for n in step_ns})
+    if new_titles and len(step_ns) >= 6:
+        top = max(new_titles.count(x) for x in set(new_titles))
+        if top > 0.4 * len(step_ns) and len(set(new_titles)) < old_distinct:
+            rep["rejected"] = f"one title on {top}/{len(step_ns)} shots"
+            return rep
+    for t in got:
+        try:
+            n = int(t.get("n"))
+        except Exception:  # noqa: BLE001
+            continue
+        if not (0 <= n < len(items)):
+            continue
+        it = items[n]
+        if it.get("beat") in ("SHOWCASE", "TASTE", "OUTRO"):
+            continue
+        new = re.sub(r"[^\w\s'&-]", "", str(t.get("title") or "")).strip()[:40]
+        if it.get("beat") == "INTRO":
+            new = ""
+        if new != (it.get("stepTitle") or ""):
+            rep["changed"].append({"n": n, "from": it.get("stepTitle"), "to": new})
+            it["stepTitle"] = new
+            it["caption"] = new or it.get("caption", "")
+    return rep
+
+
+# ------------------------------------------------------------------------------------------
+# Missing visual steps: look at the parts of a clip that are NOT in the cut for recipe steps that are visible
+# (grinding in the mixer, adding an ingredient) but were never talked about clearly enough to be picked
+# ------------------------------------------------------------------------------------------
+def find_missing_visual_steps(clip_path: str, duration: float, covered: list, covered_titles: list, dish: str, llm_fn,
+                              lo: float = 0.0, hi: float | None = None, notes: str = "", must_include: list | None = None,
+                              max_steps: int = 4) -> list:
+    hi = duration if hi is None else hi
+    cov = sorted((max(lo, float(a)), min(hi, float(b))) for a, b in covered)
+    gaps, cur = [], lo
+    for a, b in cov:
+        if a - cur >= 6.0:
+            gaps.append((cur, a))
+        cur = max(cur, b)
+    if hi - cur >= 6.0:
+        gaps.append((cur, hi))
+    total_gap = sum(b - a for a, b in gaps)
+    if total_gap < 6.0 or llm_fn is None:
+        return []
+    step = max(2.5, total_gap / 44.0)  # dense enough to catch a short action (a 6 s mixer run)
+    times = []
+    for a, b in gaps:
+        t = a + 2.0
+        while t < b - 1.5:
+            times.append(round(t, 1))
+            t += step
+    times = times[:48]
+    if not times:
+        return []
+    sheet = _numbered_sheet([(clip_path, t) for t in times], cols=6, tile_w=180)
+    if not sheet:
+        return []
+    # only things you can SEE belong here (talk such as "winter / wedding talk" is handled by the clip planner)
+    visual_must = [m for m in (must_include or []) if not re.search(r"talk|says|speak|story|baat|bol", str(m), re.I)]
+    system = (
+        f"The numbered frames come from the parts of a home cooking video making {dish or 'a dish'} that "
+        "are NOT in the edit yet. Steps already in the edit: " + json.dumps(covered_titles[:20], ensure_ascii=False) + ". "
+        f"Find up to {max_steps} recipe steps that are CLEARLY VISIBLE in these frames, are missing from the edit and are "
+        "needed to understand how the dish is made (e.g. grinding in a mixer, a new cutting technique, adding an "
+        "ingredient). Ignore repeats of steps already covered, people, empty counters and blurry frames."
+        + (f" The cook's family asked to include these if you can SEE them: {json.dumps(visual_must, ensure_ascii=False)}." if visual_must else "")
+        + " Only report a step if the frame you give really shows it (an appliance, ingredient or action visible in that "
+        "frame). If nothing new is visible, return an empty list. Never guess from the dish name."
+        + " Several different steps can sit next to each other (e.g. cutting carrots INTO a chopper, then running the mixer): report each one at its own frame. The title must name what that frame shows. Frames can be rotated sideways."
+        + "\nReturn ONLY JSON: {\"steps\":[{\"frame\":7,\"title\":\"Grind in the mixer\",\"seen\":\"what is visible in that frame\"}]}"
+    )
+    try:
+        res, _src = llm_fn(system, f"{len(times)} frames, numbered 0..{len(times) - 1}.", inline_images=[sheet], vision_only=True)
+    except Exception:  # noqa: BLE001
+        return []
+    if not res:
+        return []
+    out = []
+    for st in (res or {}).get("steps") or []:
+        try:
+            t = times[int(st.get("frame"))]
+        except Exception:  # noqa: BLE001
+            continue
+        if not (lo <= t <= hi):
+            continue
+        a, b = max(lo, t - 1.5), min(hi, t + 4.5)  # long enough to see the action happen
+        if any(_overlap(a, b, x, y) > 0.5 for x, y in cov) or any(_overlap(a, b, o["startSec"], o["endSec"]) > 0.5 for o in out):
+            continue
+        title = re.sub(r"[^\w\s'&-]", "", str(st.get("title") or "")).strip()[:40]
+        if not title or any(o["title"].lower() == title.lower() for o in out):  # one window per step
+            continue
+        out.append({"startSec": round(a, 2), "endSec": round(b, 2), "title": title, "why": str(st.get("seen") or st.get("why") or "")[:80]})
+        if len(out) >= max_steps:
+            break
+    return out
