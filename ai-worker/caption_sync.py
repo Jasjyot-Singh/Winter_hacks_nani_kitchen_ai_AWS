@@ -332,3 +332,336 @@ def _quiet_cut_points(env: dict | None, total: float, target: float = 20.0, lo: 
 
 def transcribe_windowed(ffmpeg: str, wav: str, env: dict | None, total: float, tmpdir: str, transcribe_fn,
                         language: str = "en", tag: str = "tw", cut_offset: float = 0.0) -> list:
+    """Transcribe ~20 s pieces cut at quiet points: Whisper word timings are far tighter on short audio.
+    cut_offset shifts the piece boundaries (used by the QA judge so it is independent of the build pass)."""
+    from concurrent.futures import ThreadPoolExecutor
+    cuts = _quiet_cut_points(env, total)
+    if cut_offset > 0 and len(cuts) > 2:
+        inner = [c + cut_offset for c in cuts[1:-1] if c + cut_offset < total - 3.0]
+        cuts = sorted(set([0.0] + inner + [cuts[-1]]))
+    pieces = list(zip(cuts[:-1], cuts[1:]))
+
+    def run(k_ab):
+        k, (a, b) = k_ab
+        pw = os.path.join(tmpdir, f"{tag}_{k}.wav")
+        segs = []
+        try:
+            subprocess.run([ffmpeg, "-nostdin", "-y", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", wav, "-c:a", "pcm_s16le", pw],
+                           check=True, capture_output=True, timeout=60)
+            has_speech = speech_ratio(env, a, b) >= 0.12 if env else True
+            for attempt in range(4):
+                try:
+                    segs = transcribe_fn(pw, language=language) or []
+                except Exception:
+                    segs = []
+                if segs or not has_speech:
+                    break
+                time.sleep(3.0 * (attempt + 1) + 0.5 * k)  # rate-limited (429) or transient failure: back off
+        except Exception:
+            segs = []
+        out = []
+        for s in segs:
+            for w in s.get("words") or []:
+                txt = str(w.get("word", "")).strip()
+                if txt and float(w["start"]) < (b - a) - 0.02:
+                    out.append({"word": txt, "start": round(a + float(w["start"]), 3), "end": round(min(b, a + float(w["end"])), 3)})
+        return k, out
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        results = dict(ex.map(run, enumerate(pieces)))
+    words = [w for k in sorted(results) for w in results[k]]
+    words.sort(key=lambda w: w["start"])
+    return words
+
+
+# --------------------------------------------------------------------------------------------
+# Word sources
+# --------------------------------------------------------------------------------------------
+def map_source_words(timeline_items: list) -> list:
+    """Map source-video word times into edited-timeline time (fallback / text reference)."""
+    out = []
+    for k, it in enumerate(timeline_items):
+        raw_st = float(it["rawStart"])
+        raw_en = raw_st + float(it["rawDur"])
+        speed = float(it.get("speed", 1.0)) or 1.0
+        t0 = float(it["tStart"])
+        t_lim = float(it["tEnd"])
+        for w in it.get("words") or []:
+            ws = float(w.get("start", raw_st + float(w.get("relStart", 0.0))))
+            we = float(w.get("end", raw_st + float(w.get("relEnd", 0.2))))
+            if we < raw_st or ws > raw_en:
+                continue
+            ts = t0 + (max(ws, raw_st) - raw_st) / speed
+            te = t0 + (min(we, raw_en) - raw_st) / speed
+            if ts >= t_lim - 0.05:
+                continue
+            out.append({"word": str(w["word"]).strip(), "start": round(ts, 3), "end": round(max(ts + 0.06, min(te, t_lim)), 3), "item": k})
+    out.sort(key=lambda w: w["start"])
+    return out
+
+
+def _item_for_time(timeline_items: list, t: float) -> int:
+    best = 0
+    for k, it in enumerate(timeline_items):
+        if float(it["tStart"]) - 0.02 <= t:
+            best = k
+    return best
+
+
+def reconcile(timeline_words: list, expected: list, timeline_items: list, env: dict | None = None) -> tuple[list, dict]:
+    """Timeline (heard) words give timing; matched source words give spelling."""
+    if not timeline_words:
+        return expected, {"source": "mapped_source_words", "matched": 0}
+    a = [_norm(w["word"]) for w in timeline_words]
+    b = [_norm(w["word"]) for w in expected]
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    out = [dict(w) for w in timeline_words]
+    matched, voted = 0, 0
+    for blk in sm.get_matching_blocks():
+        for j in range(blk.size):
+            hw, ew = out[blk.a + j], expected[blk.b + j]
+            hw["word"] = ew["word"]
+            matched += 1
+            # Two independent Whisper runs (source video vs. edited timeline) disagree on this word:
+            # trust the one where the clean voice track actually has speech.
+            hs, es = float(hw["start"]), float(ew["start"])
+            if env and abs(hs - es) > 0.35:
+                rh, re_ = speech_ratio(env, hs, hs + 0.2), speech_ratio(env, es, es + 0.2)
+                if re_ > rh + 0.2:
+                    d = float(hw["end"]) - hs
+                    hw["start"] = round(es, 3)
+                    hw["end"] = round(es + max(0.08, min(d, float(ew["end"]) - es if float(ew["end"]) > es else d)), 3)
+                    voted += 1
+    for w in out:
+        w["item"] = _item_for_time(timeline_items, float(w["start"]) + 0.02)
+    ratio = matched / max(1, len(expected))
+    out.sort(key=lambda w: float(w["start"]))
+    for k in range(1, len(out)):
+        if float(out[k]["start"]) < float(out[k - 1]["start"]) + 0.02:
+            out[k]["start"] = round(float(out[k - 1]["start"]) + 0.02, 3)
+    return out, {"source": "timeline_transcription", "matched": matched, "votedToSource": voted, "expectedWords": len(expected), "heardWords": len(out), "agreement": round(ratio, 2)}
+
+
+# --------------------------------------------------------------------------------------------
+# Phrase building + onset snapping
+# --------------------------------------------------------------------------------------------
+def build_phrases(words: list, max_words: int, max_chars: int, emphasis_vocab: set | None = None) -> list:
+    phrases, cur = [], []
+    emphasis_vocab = emphasis_vocab or set()
+
+    def flush():
+        if cur:
+            phrases.append({"words": list(cur)})
+            cur.clear()
+
+    for i, w in enumerate(words):
+        if cur:
+            prev = cur[-1]
+            gap = float(w["start"]) - float(prev["end"])
+            text_len = len(" ".join(x["word"] for x in cur)) + 1 + len(w["word"])
+            if (
+                gap > 0.32
+                or w.get("item") != prev.get("item")
+                or len(cur) >= max_words
+                or text_len > max_chars
+                or str(prev["word"]).endswith((".", "!", "?"))
+                or (str(prev["word"]).endswith(",") and len(cur) >= 2)
+            ):
+                flush()
+        cur.append(dict(w))
+    flush()
+
+    # avoid one-word orphan phrases when the neighbour has room
+    merged = []
+    for ph in phrases:
+        if merged and len(ph["words"]) == 1 and len(merged[-1]["words"]) < max_words \
+                and ph["words"][0].get("item") == merged[-1]["words"][-1].get("item") \
+                and float(ph["words"][0]["start"]) - float(merged[-1]["words"][-1]["end"]) < 0.5 \
+                and len(" ".join(x["word"] for x in merged[-1]["words"] + ph["words"])) <= max_chars + 6:
+            merged[-1]["words"].extend(ph["words"])
+        else:
+            merged.append(ph)
+    for ph in merged:
+        for w in ph["words"]:
+            w["emphasis"] = _norm(w["word"]) in emphasis_vocab
+    return merged
+
+
+def snap_and_time(phrases: list, env: dict | None, total_dur: float, lead: float = 0.05, hold: float = 0.30) -> list:
+    """Words are already onset-anchored; compute on-screen start/end for each phrase."""
+    for i, ph in enumerate(phrases):
+        ws = ph["words"]
+        st = max(0.0, float(ws[0]["start"]) - lead)
+        en = float(ws[-1]["end"]) + hold
+        nxt = float(phrases[i + 1]["words"][0]["start"]) - lead - 0.03 if i + 1 < len(phrases) else total_dur - 0.05
+        en = min(en, nxt, total_dur - 0.05)
+        # a stretched word timing (silent stretch inside a shot) must not keep a caption up for many seconds
+        en = min(en, st + max(1.4, 0.62 * len(ws) + 0.9))
+        if en - st < 0.45:
+            en = min(nxt, total_dur - 0.05, st + 0.45)
+        ph["start"] = round(st, 3)
+        ph["end"] = round(max(st + 0.2, en), 3)
+        ph["text"] = " ".join(str(w["word"]) for w in ws)
+        ph["item"] = ws[0].get("item", 0)
+    return phrases
+
+
+def verify_sync(phrases: list, env: dict | None, tol_early: float = 0.12, tol_late: float = 0.20) -> dict:
+    """Measure caption start vs. detected speech onset for every phrase."""
+    offsets, early, late, no_speech = [], [], [], []
+    for i, ph in enumerate(phrases):
+        w0 = float(ph["words"][0]["start"])
+        prev_end = float(phrases[i - 1]["words"][-1]["end"]) if i > 0 else max(0.0, w0 - 1.0)
+        if env and w0 - prev_end >= 0.22:
+            onset = find_first_sustained_onset(env, prev_end + 0.03, w0 + 0.6)
+        else:
+            onset = find_onset(env, w0, before=0.15, after=0.15) if env else None
+        if onset is None:
+            if env and speech_ratio(env, ph["start"], ph["end"]) < 0.15:
+                no_speech.append(i)
+            continue
+        off = float(ph["start"]) - onset
+        offsets.append(off)
+        if off < -tol_early:
+            early.append(i)
+        elif off > tol_late:
+            late.append(i)
+    if not offsets:
+        return {"measured": 0, "passed": env is None, "note": "no onsets measurable"}
+    arr = np.array(offsets)
+    within = float(np.mean((arr >= -tol_early) & (arr <= tol_late)))
+    return {
+        "measured": len(offsets),
+        "medianOffsetMs": int(round(float(np.median(arr)) * 1000)),
+        "p90AbsOffsetMs": int(round(float(np.percentile(np.abs(arr), 90)) * 1000)),
+        "withinTolerancePct": round(within * 100.0, 1),
+        "earlyPhrases": early[:20],
+        "latePhrases": late[:20],
+        "noSpeechPhrases": no_speech[:20],
+        "passed": bool(within >= 0.9 and len(no_speech) <= max(1, len(phrases) // 15)),
+    }
+
+
+def ingredient_chips(phrases: list, vocab: list, max_chips: int = 6, min_gap: float = 3.0) -> list:
+    """First on-screen mention of each key ingredient -> a small chip at that moment."""
+    chips, seen, last_t = [], set(), -99.0
+    vocab_norm = []
+    for v in vocab or []:
+        toks = [t for t in re.findall(r"[\w']+", str(v).lower()) if len(t) > 2]
+        if toks:
+            vocab_norm.append((str(v).strip(), toks))
+    for ph in phrases:
+        for w in ph["words"]:
+            nw = _norm(w["word"])
+            for label, toks in vocab_norm:
+                if label in seen or nw not in toks:
+                    continue
+                t = float(w["start"])
+                if t - last_t < min_gap:
+                    continue
+                chips.append({"t": round(t, 2), "text": label[:26]})
+                seen.add(label)
+                last_t = t
+                break
+        if len(chips) >= max_chips:
+            break
+    return chips
+
+
+# --------------------------------------------------------------------------------------------
+# Orchestrator
+# --------------------------------------------------------------------------------------------
+def _coverage(heard: list, expected: list, tol: float = 1.5) -> float:
+    """Fraction of expected (mapped source) words that have a heard word within +-tol seconds."""
+    if not expected:
+        return 1.0
+    if not heard:
+        return 0.0
+    hs = np.array(sorted(float(w["start"]) for w in heard))
+    hit = 0
+    for w in expected:
+        t = float(w["start"])
+        k = int(np.searchsorted(hs, t))
+        near = [abs(hs[j] - t) for j in (k - 1, k) if 0 <= j < len(hs)]
+        if near and min(near) <= tol:
+            hit += 1
+    return hit / len(expected)
+
+
+def _fill_coverage_gaps(words: list, expected: list, min_gap: float = 2.0) -> int:
+    """Insert mapped source words into spans > min_gap s where the timeline transcription heard nothing."""
+    if not expected:
+        return 0
+    starts = sorted(float(w["start"]) for w in words)
+    bounds = [-1e9] + starts + [1e9]
+    added = []
+    for w in expected:
+        t = float(w["start"])
+        k = int(np.searchsorted(np.array(starts), t)) if starts else 0
+        lo, hi = bounds[k], bounds[k + 1]
+        if (hi - lo) > min_gap and t - lo > 0.6 and hi - t > 0.6:
+            nw = dict(w)
+            nw["fromSource"] = True
+            added.append(nw)
+    if added:
+        words.extend(added)
+        words.sort(key=lambda x: float(x["start"]))
+    return len(added)
+
+
+def build_synced_captions(
+    ffmpeg: str,
+    voice_timeline_path: str,
+    timeline_items: list,
+    total_dur: float,
+    tmpdir: str,
+    language: str = "en",
+    vertical: bool = True,
+    emphasis_vocab: set | None = None,
+    transcribe_fn=None,
+) -> dict:
+    """
+    timeline_items: [{tStart, tEnd, rawStart, rawDur, speed, words(source abs times)}] in edit order.
+    transcribe_fn(audio_path, language) -> list of segments with 'words' (cloud whisper), optional.
+    """
+    expected = map_source_words(timeline_items)
+    wav = os.path.join(tmpdir, "timeline_voice.wav")
+    env = None
+    heard = []
+    if extract_voice_wav(ffmpeg, voice_timeline_path, wav):
+        env = load_energy_envelope(wav)
+        if transcribe_fn is not None:
+            try:
+                heard = [w for w in transcribe_windowed(ffmpeg, wav, env, total_dur, tmpdir, transcribe_fn, language, tag="tl")
+                         if float(w["start"]) <= total_dur]
+            except Exception:
+                heard = []
+
+    words, rec = reconcile(heard, expected, timeline_items, env)
+    cov = _coverage(heard, expected)
+    rec["heardCoverage"] = round(cov, 2)
+    if heard and expected and rec.get("agreement", 1.0) < 0.7 and cov < 0.8:
+        # Timeline transcription is unreliable (rate limits / holes): use the source transcript mapped
+        # through the edit timeline, then let DTW + onset anchoring correct its timing.
+        words = [dict(w) for w in expected]
+        rec["source"] = "mapped_source_words (fallback: agreement %.2f, coverage %.2f)" % (rec.get("agreement", 0.0), cov)
+    else:
+        rec["gapFilledWords"] = _fill_coverage_gaps(words, expected)
+    rec["stretchedFixed"] = fix_stretched_words(words, env)
+    dtw_words = whisper_cpp_dtw_words(wav, language, tmpdir) if os.path.exists(wav) else None
+    if dtw_words:
+        rec.update(retime_with_dtw(words, dtw_words, env))
+    rec["anchoredWords"] = anchor_word_starts(words, env)
+    for w in words:
+        w["item"] = _item_for_time(timeline_items, float(w["start"]) + 0.02)
+    max_words, max_chars = (5, 24) if vertical else (8, 42)
+    phrases = build_phrases(words, max_words, max_chars, emphasis_vocab)
+    phrases = snap_and_time(phrases, env, total_dur)
+    report = verify_sync(phrases, env)
+    # Energy-only onsets are confused by kitchen noise (sizzle, clatter): informative estimate only.
+    report["estimatePassed"] = report.pop("passed", None)
+    report["note"] = "energy-onset estimate; the authoritative timing check is finalQa.captionSync"
+    report.update(rec)
+    report["phrases"] = len(phrases)
+    report["snappedPhrases"] = sum(1 for p in phrases if abs(p.get("snapDeltaSec", 0.0)) > 0)
+    return {"phrases": phrases, "report": report, "envelope": env}
