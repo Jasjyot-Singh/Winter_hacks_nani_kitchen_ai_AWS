@@ -1341,3 +1341,450 @@ def main():
                 planned_transitions[i_t - 1] = "cut"
         editing_plan["transitions"] = planned_transitions
         editing_plan["sections"] = sections
+
+        # STAGE 3: render each segment (ROI-tracked motion crop, colour grade, subtle VFX)
+        t0 = time.time()
+        prepared, ai_segments = [], []
+        sw, sh = (int(w * 1.08) // 2) * 2, (int(h * 1.08) // 2) * 2
+        vfx_chain = ""
+        if style_plan["vfxLevel"] != "none":
+            vfx_chain += ",vignette=angle=0.42"
+        if style_plan["colorLook"] in ("vintage_film", "cinematic", "moody_dark") and style_plan["vfxLevel"] != "none":
+            vfx_chain += ",noise=alls=5:allf=t"
+        for pos, item in enumerate(ordered_items):
+            clip_path = item["clipPath"]
+            start_t, actual_raw_dur, out_seg_dur = item["startSec"], item["actualRawDur"], item["outSegDur"]
+            has_audio, vw, vh = item["hasAudio"], item["vw"], item["vh"]
+            ai_segments.append({
+                "clipName": item["clipName"], "role": editing_plan["sequence"][pos]["role"] if pos < len(editing_plan["sequence"]) else f"Step {pos+1}",
+                "startSec": start_t, "endSec": item["endSec"], "motionScore": item["motionScore"], "soundDetected": item["soundDetected"],
+                "beatAligned": True, "caption": item["stepTitle"], "section": sections[pos],
+                "transitionIn": planned_transitions[pos - 1] if pos > 0 else None,
+            })
+            out_seg = os.path.join(tmpdir, f"seg_{pos}.mp4")
+            clip_is_portrait = vh > vw
+            pts_factor = round(float(item.get("slowFactor", 1.0) or 1.0) / speed_pref, 4)
+            eq_filter = (f"eq=contrast={look['contrast']}:saturation={look['saturation']}:brightness={look['brightness']}{look['extra']}"
+                         f"{vfx_chain},setpts={pts_factor}*(PTS-STARTPTS)")
+            roi_x = max(0.18, min(0.82, float(item.get("roiX", 0.50))))
+            if pos == 0:
+                motion_crop = f"crop={w}:{h}:x='(iw-ow)*({roi_x:.3f}+0.05*sin(t*0.9))':y='(ih-oh)/2*(1-0.45*cos(t*0.8))'"
+            elif pos % 2 == 1:
+                motion_crop = f"crop={w}:{h}:x='(iw-ow)*({roi_x:.3f}-0.05*sin(t*0.8))':y='(ih-oh)/2*(1+0.40*sin(t*0.7))'"
+            else:
+                motion_crop = f"crop={w}:{h}:x='(iw-ow)*({roi_x:.3f}+0.05*cos(t*0.75))':y='(ih-oh)/2*(1-0.40*sin(t*0.65))'"
+            beat = item.get("beat", "")
+            same_orient = fmt == "SQUARE_1_1" or (is_vertical == clip_is_portrait)
+            if same_orient and beat in ("HOOK", "SHOWCASE"):
+                # Slow cinematic push-in on the hero shot (zoompan on a 2x canvas = no jitter)
+                n_fr = max(30, int(out_seg_dur * 30))
+                z_end = 1.10 if beat == "HOOK" else 1.07
+                vf_base = (f"[0:v]fps=30,scale={2 * w}:{2 * h}:force_original_aspect_ratio=increase:flags=bicubic,crop={2 * w}:{2 * h},"
+                           f"zoompan=z='1+{z_end - 1:.3f}*on/{n_fr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={w}x{h}:fps=30,"
+                           f"setsar=1,{eq_filter},fps=30,settb=1/30")
+            elif same_orient:
+                # Punch-in 'second angle' on alternate step clips (pattern interrupt without a transition)
+                punch = beat == "STEP" and pos % 2 == 0 and style_plan["vfxLevel"] != "none"
+                psw, psh = ((int(w * 1.20) // 2) * 2, (int(h * 1.20) // 2) * 2) if punch else (sw, sh)
+                vf_base = f"[0:v]scale={psw}:{psh}:force_original_aspect_ratio=increase:flags=lanczos,{motion_crop},setsar=1,{eq_filter},fps=30,settb=1/30"
+            else:
+                vf_base = (
+                    f"[0:v]split=2[bg][fg];"
+                    f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={w}:{h},boxblur=20:4[bgb];"
+                    f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos[fgs];"
+                    f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1,{eq_filter},fps=30,settb=1/30"
+                )
+            atempo = f"atempo={speed_pref:.3f}," if abs(speed_pref - 1.0) > 0.02 else ""
+            # background voices inside this shot are muted; a light denoise keeps hiss / fan hum down
+            mutes = mute_ranges_for(bg_ranges.get(clip_path), float(start_t), float(start_t) + float(actual_raw_dur))
+            mute_f = "".join(f"volume=enable='between(t,{a:.2f},{b:.2f})':volume=0," for a, b in mutes[:16])
+            item["mutedBackgroundSec"] = round(sum(b - a for a, b in mutes), 2)
+            af = f"aresample=44100,{mute_f}highpass=f=70,afftdn=nf=-25,{atempo}dynaudnorm=f=150:g=15,afade=t=in:st=0:d=0.05,afade=t=out:st={max(0.08, out_seg_dur - 0.06)}:d=0.06,apad=whole_dur={out_seg_dur}"
+            broll_st, broll_dur = item.get("brollStartSec"), item.get("brollDurSec")
+            use_broll = (not item.get("muteVoice") and beat not in ("HOOK", "SHOWCASE") and broll_st is not None and broll_dur is not None and has_audio and out_seg_dur >= 2.8
+                         and float(broll_dur) >= 1.5 and float(broll_st) + float(broll_dur) <= float(item["clipTotalDur"]) - 0.2)
+            if use_broll:
+                br_d = min(float(broll_dur), max(1.5, out_seg_dur - 1.3))
+                br_t0 = 0.85
+                br_t1 = round(min(out_seg_dur - 0.35, br_t0 + br_d), 2)
+                if fmt == "SQUARE_1_1" or (is_vertical == clip_is_portrait):
+                    br_chain = f"[1:v]scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1,{eq_filter},fps=30,setpts=PTS-STARTPTS+{br_t0}/TB[brv];"
+                else:
+                    br_chain = (f"[1:v]split=2[bbg][bfg];[bbg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=20:4[bbgb];"
+                                f"[bfg]scale={w}:{h}:force_original_aspect_ratio=decrease[bfgs];[bbgb][bfgs]overlay=(W-w)/2:(H-h)/2,setsar=1,{eq_filter},fps=30,setpts=PTS-STARTPTS+{br_t0}/TB[brv];")
+                vf = f"{vf_base}[basev];{br_chain}[basev][brv]overlay=0:0:enable='between(t,{br_t0},{br_t1})':eof_action=pass[vout]"
+                cmd = [ffmpeg, "-nostdin", "-y", "-ss", str(start_t), "-t", str(actual_raw_dur), "-i", clip_path,
+                       "-ss", str(round(float(broll_st), 2)), "-t", str(round(br_d, 2)), "-i", clip_path,
+                       "-filter_complex", vf, "-map", "[vout]", "-map", "0:a:0", "-af", af]
+            elif has_audio and not item.get("muteVoice"):
+                cmd = [ffmpeg, "-nostdin", "-y", "-ss", str(start_t), "-t", str(actual_raw_dur), "-i", clip_path,
+                       "-filter_complex", f"{vf_base}[vout]", "-map", "[vout]", "-map", "0:a:0", "-af", af]
+            else:
+                cmd = [ffmpeg, "-nostdin", "-y", "-ss", str(start_t), "-t", str(actual_raw_dur), "-i", clip_path,
+                       "-f", "lavfi", "-t", str(out_seg_dur), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                       "-filter_complex", f"{vf_base}[vout]", "-map", "[vout]", "-map", "1:a:0"]
+            cmd += ["-ac", "2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
+                    "-c:a", "pcm_s16le", "-t", str(out_seg_dur), out_seg.replace(".mp4", ".mov")]
+            out_seg = out_seg.replace(".mp4", ".mov")
+            subprocess.run(cmd, check=True, capture_output=True)
+            dec = subprocess.run([ffmpeg, "-nostdin", "-i", out_seg, "-map", "0:v:0", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="ignore")
+            f_matches = re.findall(r"frame=\s*(\d+)", dec.stderr or "")
+            seg_dur = round(int(f_matches[-1]) / 30.0, 4) if f_matches and int(f_matches[-1]) >= 15 else out_seg_dur
+            prepared.append({"path": out_seg, "dur": seg_dur, "item": item})
+        timings["render_segments"] = round(time.time() - t0, 1)
+
+        # STAGE 4: merge with per-cut transitions. Audio & video are trimmed to IDENTICAL lengths and
+        # every transition overlaps both streams by exactly the same amount -> zero A/V drift.
+        t0 = time.time()
+        merged_raw = os.path.join(tmpdir, "merged_raw.mov")
+        timeline_items = []
+        sfx_cuts, section_cuts = [], []
+        n = len(prepared)
+        if n == 1:
+            p0 = prepared[0]
+            subprocess.run([ffmpeg, "-nostdin", "-y", "-i", p0["path"], "-filter_complex",
+                            f"[0:v]trim=duration={p0['dur']},setpts=PTS-STARTPTS[v];[0:a]apad=whole_dur={p0['dur']},atrim=duration={p0['dur']},asetpts=PTS-STARTPTS[a]",
+                            "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-c:a", "pcm_s16le", merged_raw],
+                           check=True, capture_output=True)
+            total_dur = p0["dur"]
+            timeline_items.append({"tStart": 0.0, "tEnd": total_dur, "rawStart": p0["item"]["startSec"], "rawDur": p0["item"]["actualRawDur"], "speed": speed_pref, "words": p0["item"]["words"]})
+        else:
+            inputs, norm, vf_parts, af_parts = [], [], [], []
+            for i, p in enumerate(prepared):
+                inputs.extend(["-i", p["path"]])
+                d = p["dur"]
+                norm.append(f"[{i}:v]trim=duration={d},setpts=PTS-STARTPTS,fps=30,settb=1/30[nv{i}]")
+                norm.append(f"[{i}:a]aresample=44100,apad=whole_dur={d},atrim=duration={d},asetpts=PTS-STARTPTS[na{i}]")
+            min_dur = min(p["dur"] for p in prepared)
+            cur_v, cur_a = "[nv0]", "[na0]"
+            cum = prepared[0]["dur"]
+            timeline_items.append({"tStart": 0.0, "tEnd": cum, "rawStart": prepared[0]["item"]["startSec"], "rawDur": prepared[0]["item"]["actualRawDur"], "speed": speed_pref, "words": prepared[0]["item"]["words"]})
+            for i in range(1, n):
+                tname = planned_transitions[i - 1] if i - 1 < len(planned_transitions) else "fade"
+                if tname not in ALL_TRANSITIONS:
+                    tname = "fade"
+                d = transition_duration(tname)
+                xf_name = "fade" if tname == "cut" else tname
+                d = round(max(1.0 / 30.0 if tname == "cut" else 0.12, min(d if tname != "cut" else 1.0 / 30.0, min_dur * 0.35)), 4)
+                offset = round(cum - d, 4)
+                nv, na = (f"[v{i}]", f"[a{i}]") if i < n - 1 else ("[vfinal]", "[afinal]")
+                vf_parts.append(f"{cur_v}[nv{i}]xfade=transition={xf_name}:duration={d}:offset={offset}{nv}")
+                af_parts.append(f"{cur_a}[na{i}]acrossfade=d={d}:c1=tri:c2=tri{na}")
+                if sections[i] != sections[i - 1]:
+                    section_cuts.append(round(offset + d / 2, 3))
+                    if tname != "cut" and len(sfx_cuts) < 4:
+                        sfx_cuts.append(round(offset + d / 2, 3))
+                timeline_items.append({"tStart": offset, "tEnd": offset + prepared[i]["dur"], "rawStart": prepared[i]["item"]["startSec"],
+                                       "rawDur": prepared[i]["item"]["actualRawDur"], "speed": speed_pref, "words": prepared[i]["item"]["words"]})
+                cur_v, cur_a = nv, na
+                cum = round(offset + prepared[i]["dur"], 4)
+            total_dur = cum
+            proc = subprocess.run([ffmpeg, "-nostdin", "-y", *inputs, "-filter_complex", ";".join(norm + vf_parts + af_parts),
+                                   "-map", "[vfinal]", "-map", "[afinal]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+                                   "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", merged_raw], capture_output=True)
+            if proc.returncode != 0:
+                raise RuntimeError("Timeline merge failed: " + (proc.stderr or b"").decode("utf-8", "ignore")[-600:])
+        timings["merge"] = round(time.time() - t0, 1)
+
+        # STAGE 5: verbatim captions synced to the edited timeline's real speech
+        t0 = time.time()
+        phrases, caption_report, chips = [], {}, []
+        profile = (understanding or {}).get("profile") or {}
+        ref = profile.get("reference") or {}
+        vocab_list = list(ref.get("ingredients") or [])
+        emph = set()
+        for v in vocab_list + list(profile.get("signatureElements") or []):
+            emph |= {tok for tok in re.findall(r"[\w']+", str(v).lower()) if len(tok) > 3}
+        if captions_enabled and any(it["words"] for it in timeline_items):
+            # Non-English speech: an English re-transcription of the cut would garble it, so captions use the cleaned
+            # (romanized) source words mapped through the edit; onset anchoring still corrects their timing.
+            cs = build_synced_captions(ffmpeg, merged_raw, timeline_items, total_dur, tmpdir, language=language,
+                                       vertical=is_vertical, emphasis_vocab=emph,
+                                       transcribe_fn=_transcribe_with_cloud_whisper if speech_lang_used == "en" else None)
+            phrases = cs["phrases"]
+            caption_report = cs["report"]
+            dbg = os.environ.get("NANI_DEBUG_DIR")
+            if dbg:
+                import shutil as _sh
+                os.makedirs(dbg, exist_ok=True)
+                if os.path.exists(os.path.join(tmpdir, "timeline_voice.wav")):
+                    _sh.copy(os.path.join(tmpdir, "timeline_voice.wav"), os.path.join(dbg, "timeline_voice.wav"))
+                with open(os.path.join(dbg, "timeline_items.json"), "w", encoding="utf-8") as _f:
+                    json.dump({"items": timeline_items, "totalDur": total_dur, "emph": sorted(emph)}, _f, ensure_ascii=False)
+            for ph in phrases:
+                ph["section"] = sections[min(len(sections) - 1, int(ph.get("item", 0)))]
+            if style_plan["vfxLevel"] != "none":
+                chips = ingredient_chips(phrases, vocab_list)
+        timings["captions"] = round(time.time() - t0, 1)
+
+        # Step lower-thirds: labels come from VERIFIED beats only (no invented "taste test")
+        steps_ov, last_title, step_no = [], None, 0
+        beat_of = lambda it: it.get("beat") or ("STEP" if stage_to_section(it["stage"]) == "PROCESS" else "MOMENT")
+        total_steps = len({str(it.get("stepTitle")) for it in ordered_items if beat_of(it) == "STEP"}) or 1
+        label_for = {"TIP": "CHEF'S TIP", "TASTE": "TASTE TEST"}
+        for i, it in enumerate(ordered_items):
+            title_i = str(it.get("stepTitle") or "").strip()
+            bt = beat_of(it)
+            if not title_i or title_i == last_title or bt in ("HOOK", "SHOWCASE", "MOMENT", "INTRO", "OUTRO"):
+                continue
+            if len(title_i.split()) > 6 or re.search(r"[.?!,]", title_i):
+                continue
+            last_title = title_i
+            if bt == "STEP":
+                step_no += 1
+            steps_ov.append({"start": round(timeline_items[i]["tStart"] + 0.15, 3), "end": round(timeline_items[i]["tEnd"], 3), "title": title_i[:42],
+                             "stage": it["stage"], "index": step_no or 1, "total": total_steps, "section": sections[i],
+                             "label": label_for.get(bt, f"STEP {step_no or 1}")})
+        for st_ov in steps_ov:  # the total is the number of numbered steps actually shown (a step can repeat)
+            st_ov["total"] = max(1, step_no)
+
+        # Reel graphics plan. Default (recipe_story): dish title with one line of background, step lower-thirds,
+        # a result card on the finished dish and a plain end card. Hook headline, CTA, emoji stickers and the old
+        # "catchy pack" only appear when explicitly switched on in the config.
+        copy_res = reel_meta.get("copy") or {}
+        tpl = REEL_TEMPLATES.get(tpl_used, REEL_TEMPLATES["recipe_story"])
+        hook_end = timeline_items[0]["tEnd"] if ordered_items and ordered_items[0].get("beat") == "HOOK" else 0.0
+        sc_pos = [i for i, it in enumerate(ordered_items) if it.get("beat") == "SHOWCASE"]
+        intro_line = (str(cfg.get("introText") or "").strip()[:110] or copy_res.get("intro") or project.get("background") or "").strip()
+        stickers_on = str(cfg.get("stickers", False)).lower() in ("true", "on", "1", "yes")
+        STICKERS = {"cheese": "🧀", "pepper": "🌶️", "chili": "🌶️", "butter": "🧈", "garlic": "🧄", "egg": "🥚",
+                    "lemon": "🍋", "tomato": "🍅", "onion": "🧅", "chocolate": "🍫", "bread": "🍞", "carrot": "🥕", "milk": "🥛"}
+        stickers, last_st = [], -99.0
+        if stickers_on and style_plan["vfxLevel"] != "none":
+            for ph in phrases:
+                for wd in ph["words"]:
+                    key = re.sub(r"[^a-z]", "", str(wd["word"]).lower())
+                    t_w = float(wd["start"])
+                    if key in STICKERS and t_w > max(3.0, hook_end + 2.0) and t_w - last_st >= 7.0 and len(stickers) < 4:
+                        stickers.append({"t": round(t_w, 2), "emoji": STICKERS[key]})
+                        last_st = t_w
+        reel_gfx = {
+            "headline": copy_res.get("headline", "") if tpl.get("headline") else "",
+            "introLine": intro_line,
+            "hookEnd": round(hook_end, 3),
+            "showcaseStart": round(timeline_items[sc_pos[-1]]["tStart"], 3) if sc_pos else None,
+            "cta": (copy_res.get("cta") or tpl.get("cta", "")) if tpl.get("cta") else "",
+            "stickers": stickers,
+            "flashes": [round(hook_end, 3)] if hook_end > 0 else [],
+            "template": tpl_used,
+            "catchLevel": "off",
+        }
+        # Optional livelier pack (only when asked for): ingredient rundown and step numerals - no emojis, no reaction bursts.
+        sfx_events = []
+        catch_level = str(cfg.get("catchLevel") or "off").strip().lower()
+        if catch_level != "off" and total_dur > 8:
+            ing_items, seen_i = [], set()
+            names = [str(x) for x in (ref.get("ingredients") or [])]
+            core = [n for n in names if not re.search(r"\b(water|salt)\b", n.lower())] or names
+            for n in core:
+                short = " ".join(re.sub(r"\(.*?\)", "", n).replace(",", " ").split()[:2]).strip()
+                if not short or short.lower() in seen_i:
+                    continue
+                seen_i.add(short.lower())
+                ing_items.append({"emoji": "", "text": short.title()})
+                if len(ing_items) >= 5:
+                    break
+            title_dur_py = 4.2 if intro_line else 2.6
+            ing_at = round(title_dur_py + 0.1, 2)
+            ing_end = ing_at + 1.0 + len(ing_items) * 0.2 + 1.2
+            show_ing = len(ing_items) >= 3 and ing_at + 3.0 < total_dur * 0.6
+            step_nums, marks, n_st = [], [], 0
+            for i_it, it_ in enumerate(ordered_items):
+                t0_ = timeline_items[i_it]["tStart"]
+                if beat_of(it_) == "STEP":
+                    n_st += 1
+                    marks.append(round(t0_, 2))
+                    if t0_ > 1.0 and not (show_ing and ing_at - 0.4 <= t0_ <= ing_end):
+                        step_nums.append({"t": round(t0_, 2), "n": n_st})
+            if n_st < 3:
+                step_nums = []
+            reel_gfx.update({"ingredients": ing_items if show_ing else [], "ingredientsAt": ing_at, "stepNums": step_nums,
+                             "moments": [], "stepMarks": marks, "catchLevel": catch_level, "tagline": "", "cta2": ""})
+        # Nani's chat-director overrides (explicit wording / switches win over the auto-written copy)
+        if str(cfg.get("hookHeadline") or "").strip():
+            reel_gfx["headline"] = str(cfg["hookHeadline"]).strip()[:60]
+        if str(cfg.get("ctaText") or "").strip():
+            reel_gfx["cta"] = str(cfg["ctaText"]).strip()[:48]
+
+        # Plan-level verification checklist (non-negotiable beats + must-cover steps)
+        try:
+            reel_check = verify_reel_plan(ordered_items, timeline_items, total_dur, dish or display_title,
+                                          (all_must_cover[:10] if not single_clip_mode else []) or (story_verif or {}).get("mustCoverSteps") or profile.get("mustCoverSteps") or [],
+                                          reel_gfx["headline"] or reel_gfx.get("introLine", ""), bool(display_title), llm_fn=_call_story_llm_json)
+        except Exception as _rv:  # noqa: BLE001
+            reel_check = {"passed": False, "error": str(_rv)[:160], "checks": []}
+
+        # Music bed: per-section moods (at most one change), crossfaded
+        t0 = time.time()
+        music_sections = [{"mood": style_plan["musicBySection"].get(sections[i], "warm_acoustic"),
+                           "start": timeline_items[i]["tStart"], "end": timeline_items[i]["tEnd"]} for i in range(len(timeline_items))]
+        music = build_music_bed(music_sections, total_dur, os.path.join(tmpdir, "music_bed.wav"), ffmpeg=ffmpeg)
+        timings["music"] = round(time.time() - t0, 1)
+
+        # STAGE 6: compose final (overlay + music + loudness)
+        t0 = time.time()
+        subtitle = "Nani's Kitchen"
+        comp_args = dict(ffmpeg=ffmpeg, merged_raw=merged_raw, out_path=args.output, tmpdir=tmpdir, w=w, h=h, total_dur=total_dur,
+                         steps=steps_ov, chips=chips, style_plan=style_plan, title=display_title, subtitle=subtitle,
+                         music_path=music.get("path"), sfx_cuts=sfx_cuts, sfx_events=sfx_events, captions_enabled=captions_enabled,
+                         show_steps=show_step_badges, show_outro=show_outro, section_cuts=section_cuts, beats=music.get("beats") or [],
+                         reel_gfx=reel_gfx)
+        comp_info = compose_final(phrases=phrases, tag="v1", **comp_args)
+        timings["compose"] = round(time.time() - t0, 1)
+
+        # STAGE 7: final deliverable QA + one automatic fix pass
+        t0 = time.time()
+        must_cover = (all_must_cover[:10] if not single_clip_mode else []) or (story_verif or {}).get("mustCoverSteps") or profile.get("mustCoverSteps") or []
+        qa = run_final_qa(ffmpeg, args.output, total_dur, phrases, tmpdir, transcribe_fn=_transcribe_with_cloud_whisper,
+                          llm_fn=_call_story_llm_json, dish=dish or display_title, must_cover=must_cover, fmt=fmt,
+                          language=language, deep=not args.no_deep_qa, on_screen=[st["title"] for st in steps_ov],
+                          voice_path=merged_raw)
+        qa_attempts = [{"attempt": 1, "qaPassed": qa["qaPassed"], "captionSync": qa.get("captionSync", {})}]
+        shift = (qa.get("fixes") or {}).get("captionShiftSec")
+        if shift and phrases:
+            for ph in phrases:
+                ph["start"] = round(max(0.0, ph["start"] + shift), 3)
+                ph["end"] = round(min(total_dur - 0.05, ph["end"] + shift), 3)
+                for wd in ph["words"]:
+                    wd["start"] = round(float(wd["start"]) + shift, 3)
+                    wd["end"] = round(float(wd["end"]) + shift, 3)
+            comp_info = compose_final(phrases=phrases, tag="v2", **comp_args)
+            qa2 = run_final_qa(ffmpeg, args.output, total_dur, phrases, tmpdir, transcribe_fn=_transcribe_with_cloud_whisper,
+                               llm_fn=_call_story_llm_json, dish=dish or display_title, must_cover=must_cover, fmt=fmt,
+                               language=language, deep=False, voice_path=merged_raw)
+            for k in ("transcriptReview", "visualReview"):
+                if k in qa and k not in qa2:
+                    qa2[k] = qa[k]
+            qa2["appliedFixes"] = {"captionShiftSec": shift}
+            qa = qa2
+            qa_attempts.append({"attempt": 2, "qaPassed": qa["qaPassed"], "captionSync": qa.get("captionSync", {})})
+        qa["attempts"] = qa_attempts
+        # Final structure verification: plan checklist + is the finished dish visible at the end of the render?
+        try:
+            sv = verify_showcase_visual(args.output, total_dur, dish or display_title, _call_story_llm_json) if not args.no_deep_qa else None
+        except Exception:
+            sv = None
+        if sv is not None:
+            reel_check.setdefault("checks", []).append({"name": "Finished dish visible in final frames (vision check)",
+                                                         "passed": bool(sv["finishedDishVisible"]), "detail": sv.get("note", "")})
+            reel_check["showcaseVision"] = sv
+            reel_check["passed"] = all(c["passed"] for c in reel_check["checks"])
+        for c in reel_check.get("checks", []):
+            qa["checks"].append({"name": "Structure: " + c["name"], "passed": bool(c["passed"])})
+        qa["reelStructure"] = reel_check
+        cs_final = qa.get("captionSync") or {}
+        qa["captionSyncStatus"] = ("verified" if cs_final.get("passed") else "failed") if cs_final.get("checked") else "not verified"
+        timings["final_qa"] = round(time.time() - t0, 1)
+
+    legacy_caps = [{"start": p["start"], "end": p["end"], "text": p["text"]} for p in phrases]
+    base_qa = run_qa_checks(legacy_caps, total_dur, args.output)
+    qa["checks"] = base_qa["checks"][:1] + qa["checks"]
+    specs = build_remotion_and_shotstack_specs(legacy_caps, {"captionStyle": style_plan["captionStyle"], "musicTrack": style_plan["musicBySection"].get("PROCESS"), "colorLook": style_plan["colorLook"]}, w, h, total_dur, display_title)
+    timings["total"] = round(time.time() - t_start, 1)
+
+    und_summary = None
+    if understanding:
+        und_summary = {k: v for k, v in understanding.items() if not k.startswith("_")}
+    music_summary = sorted({m["mood"] for m in music_sections})
+    summary = {
+        "projectPlan": {"dish": project.get("dish"), "background": project.get("background"), "source": project.get("source"),
+                        "order": [os.path.basename(valid_clips[k]) for k in project.get("order", []) if k < len(valid_clips)],
+                        "closing": [os.path.basename(valid_clips[k]) for k in project.get("closing", []) if k < len(valid_clips)],
+                        "skippedClips": [{"clip": os.path.basename(valid_clips[k]), "why": v} for k, v in project.get("skip", {}).items()]},
+        "editorInstructions": {"editorNotes": editor_notes, "mustInclude": must_include, "onlyMainVoice": main_voice_only, "maxShotSec": max_shot},
+        "missingVisualSteps": missing_steps_log,
+        "speechFocus": {"speechLanguage": speech_lang_used, "clips": speech_focus,
+                        "mutedBackgroundSecInCut": round(sum(float(it.get("mutedBackgroundSec") or 0) for it in ordered_items), 2)},
+        "segments": ai_segments,
+        "transcripts": transcripts_collected,
+        "storyVerification": story_verif,
+        "videoUnderstanding": und_summary,
+        "stylePlan": {k: v for k, v in style_plan.items() if k not in ("sectionStyles", "colorLookParams")},
+        "captionSync": caption_report,
+        "reelStructure": {
+            "template": reel_meta.get("template"),
+            "templateLabel": REEL_TEMPLATES.get(reel_meta.get("template") or "", {}).get("label"),
+            "requiredBeats": list(REQUIRED_BEATS),
+            "beats": [it.get("beat") for it in ordered_items],
+            "headline": reel_gfx.get("headline"), "introLine": reel_gfx.get("introLine"), "cta": reel_gfx.get("cta"),
+            "hookFormula": (reel_meta.get("copy") or {}).get("hookFormula"),
+            "changedTitles": (reel_meta.get("copy") or {}).get("changedTitles"),
+            "shotTitles": retitle_report,
+            "blueprintActions": reel_meta.get("blueprintActions"),
+            "finishFinder": reel_meta.get("finish"),
+            "verification": reel_check,
+            "playbook": REEL_PLAYBOOK,
+        },
+        "captionPhrases": [{"start": p["start"], "end": p["end"], "text": p["text"], "section": p.get("section")} for p in phrases][:300],
+        "styleApplied": f"{style_plan['colorLookParams']['label']} | {style_plan['captionTheme'].get('label', style_plan['captionStyle'])} | {', '.join(music_summary)}",
+        "editingPlan": editing_plan,
+        "qaReport": qa,
+        "remotionSpec": specs["remotionSpec"],
+        "shotstackTimeline": specs["shotstackTimeline"],
+        "activeTools": {
+            "pySceneDetect": used_scenedetect,
+            "autoEditorSilenceTrim": used_auto_editor,
+            "speechTranscription": transcripts_collected[0]["engine"] if transcripts_collected else "cv2_multimodal_visual",
+            "llmStudioPlanner": (story_verif or {}).get("plannerSource") or editing_plan["plannerSource"],
+            "recipeSegmentation": (understanding or {}).get("segmentationSource"),
+            "captionSyncEngine": caption_report.get("source") if caption_report else None,
+            "ffmpegMotionAndDucking": True,
+            "remotionMotionGraphics": comp_info.get("remotion", False),
+            "assCaptionFallback": comp_info.get("assFallback", False),
+            "musicEngine": ", ".join(music.get("sources") or []) or "none",
+            "whooshTransitionSfx": bool(sfx_cuts and music.get("path")),
+        },
+        "appliedConfig": {
+            "captionStyle": style_plan["captionStyle"],
+            "captionAnimation": style_plan["captionAnimation"],
+            "captionFont": style_plan["captionTheme"].get("font"),
+            "captionColor": cfg.get("captionColor", ""),
+            "captionHighlightColor": cfg.get("captionHighlightColor", ""),
+            "captionBgColor": cfg.get("captionBgColor", ""),
+            "captionFontSize": str(cfg.get("captionFontSize") or "medium"),
+            "captionPosition": style_plan["captionPosition"],
+            "musicTrack": style_plan["musicBySection"].get("PROCESS"),
+            "musicBySection": style_plan["musicBySection"],
+            "colorLook": style_plan["colorLook"],
+            "transition": style_plan.get("fixedTransition") or "auto",
+            "transitionFamily": style_plan["transitionFamily"],
+            "vfxLevel": style_plan["vfxLevel"],
+            "particles": style_plan["particles"],
+            "clipDuration": round(beat_clip_dur, 2),
+            "speed": speed_pref,
+            "showStepBadges": show_step_badges,
+            "showOutro": show_outro,
+            "smartSequence": smart_sequence,
+            "editMode": edit_mode,
+            "format": fmt,
+            "addCaptions": captions_enabled,
+            "title": display_title,
+            "recipeIndex": ((understanding or {}).get("selectedRecipe") or {}).get("index", 0),
+        },
+        "timings": timings,
+        "providers": capabilities,
+    }
+    # Recipe book: a new dish gets a recipe card written from this video (the backend saves it to the book)
+    recipe_out = {"status": "off"}
+    if str(cfg.get("autoRecipe", True)).lower() not in ("false", "0", "off"):
+        t0 = time.time()
+        try:
+            rec_dish = project.get("dish") or ((understanding or {}).get("profile") or {}).get("dishName") or (
+                "" if _is_default_title(display_title) else display_title)
+            found = [str(r.get("dishName")) for r in ((understanding or {}).get("recipesFound") or []) if isinstance(r, dict) and r.get("dishName")]
+            recipe_out = draft_recipe_from_video(rec_dish, project.get("background") or "", transcripts_collected,
+                                                 [it.get("stepTitle") for it in ordered_items if it.get("beat") not in ("INTRO", "OUTRO")],
+                                                 speech_lang_used, args.output, found)
+        except Exception as _re:  # noqa: BLE001
+            recipe_out = {"status": "error", "error": str(_re)[:160]}
+        timings["recipe"] = round(time.time() - t0, 1)
+    summary["recipeFromVideo"] = recipe_out
+    summary["activeTools"]["remotionRenderSec"] = comp_info.get("remotionRenderSec")
+    if comp_info.get("remotionError"):
+        summary["activeTools"]["remotionError"] = comp_info["remotionError"][-300:]
+    print("AI_SUMMARY:" + json.dumps(summary, ensure_ascii=False, default=str))
+    print(f"SUCCESS:{args.output}")
+
+
+if __name__ == "__main__":
+    main()
