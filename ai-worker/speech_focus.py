@@ -270,3 +270,275 @@ def mark_background_speech(ffmpeg: str, clip_path: str, segments: list, dish: st
         # lower voice (a man next to a woman cook): 1.28x apart is clear; higher: only very different (a child) - an
         # excited cook's pitch rises a lot, so the upper bound is generous
         def differs(f, strong=True):
+            r = f / ref_f0
+            return (r < 1 / (1.28 if strong else 1.18)) or (r > (1.65 if strong else 1.5))
+        cand = {i for i, f in enumerate(f0s) if f and nv[i] >= 10 and differs(f)}
+        # short / unmeasurable lines right next to a different-voice line belong to that speaker (a quick "tava?")
+        changed = True
+        while changed:
+            changed = False
+            for i, sg in enumerate(segments):
+                if i in cand:
+                    continue
+                a, b = _span(sg)
+                if b - a > 2.2 or (f0s[i] and not differs(f0s[i], strong=False)):
+                    continue
+                for j in (i - 1, i + 1):
+                    if j in cand and 0 <= j < len(segments):
+                        ja, jb = _span(segments[j])
+                        if min(abs(a - jb), abs(ja - b)) <= 1.2:
+                            cand.add(i)
+                            changed = True
+                            break
+        tot = sum(nv) or 1
+        if known_ref or sum(nv[i] for i in cand) < 0.5 * tot:  # a "different voice" can never be the majority of the speech
+            pitch_other = set(cand)
+
+    why, kind_of = {}, {}
+    # hard rules: noise tags, Whisper hallucinations in noise, loops of the same sentence
+    for i, sg in enumerate(segments):
+        t = str(sg.get("text", "")).strip()
+        nt = _norm(t)
+        if not nt or re.fullmatch(r"[\[\(\*].*[\]\)\*]", t):
+            why[i] = "noise tag / no words"
+        elif nt in HALLUCINATIONS and (rel[i] is None or rel[i] < -4):
+            why[i] = "filler in background noise"
+        elif i >= 2 and len(nt.split()) >= 3 and nt == _norm(segments[i - 1].get("text", "")) == _norm(segments[i - 2].get("text", "")):
+            why[i] = "repeated line (transcription loop)"
+        elif i in pitch_other:
+            why[i] = (f"different voice ({f0s[i]:.0f} Hz vs cook {ref_f0:.0f} Hz)" if f0s[i] else "next to a different-voice line")
+            kind_of[i] = "other_speaker"
+
+    # meaning-based pass: who is speaking and is it about the cooking
+    if llm_fn is not None:
+        rows = [f"{i}|{float(sg.get('start', 0)):.1f}s|{'' if rel[i] is None else rel[i]}dB|"
+                f"{'' if not (f0s[i] and ref_f0) else ('same' if abs(np.log(f0s[i] / ref_f0)) < np.log(1.2) else f'{f0s[i]:.0f}Hz')}|"
+                f"{str(sg.get('text', '')).strip()[:150]}"
+                for i, sg in enumerate(segments) if i not in why]
+        system = (
+            "You clean the transcript of a home cooking video before it is edited. The MAIN COOK talks to the viewer "
+            "about the dish most of the time. Mark lines that must NOT appear in the final video:\n"
+            "- the camera person or a helper giving directions or talking to the cook instead of the viewer: 'move a bit "
+            "left', 'zoom in', 'is it recording?', 'start now', 'one more time', 'stop, stop', and the same in Hindi / "
+            "Hinglish: 'phone se position le lo', 'start karo', 'aaram se karo', 'thoda side ho jao', 'ruko ruko', "
+            "'ho gaya?', 'chalu hai?', 'dobara bolo';\n"
+            "- mic / camera tests: 'hello hello', 'one two three', 'am I audible';\n"
+            "- other people talking in the background, side conversations, TV, phone calls, kids;\n"
+            "- talk unrelated to the cooking (family chat, complaints), and garbled lines where you cannot tell at all what "
+            "is meant. A line with imperfect words that still names an ingredient, quantity, heat level or action (e.g. "
+            "'cheeni ... dheemi aanch', 'ghee daalo') is NOT garbled - keep it.\n"
+            "KEEP everything the cook says about the dish, ingredients, quantities, steps, tips, memories of the dish "
+            "and reactions to it, even if casual. When unsure, KEEP. The dB column is loudness relative to the typical "
+            "line: a much quieter line (e.g. -12 dB) is more likely someone away from the mic. The pitch column says "
+            "whether the line is in the cook's own voice ('same') or a different voice (its pitch in Hz): a different "
+            "voice giving instructions ('tawa palat', 'aise kar', 'idhar dikhao') is the camera person.\n"
+            "For each dropped line give kind: camera (camera person / helper), test (mic or camera test), background "
+            "(other people, TV, phone), offtopic (the cook talking about something unrelated) or garbled (speech recognition "
+            "nonsense).\n"
+            "Return ONLY JSON: {\"drop\":[{\"id\":12,\"kind\":\"camera\",\"why\":\"short reason\"}]}"
+        )
+        drops, kinds = {}, {}
+        for b in range(0, len(rows), 160):
+            chunk = rows[b:b + 160]
+            try:
+                res, _src = llm_fn(system, f"Dish: {dish or 'unknown'}\n"
+                                   + (f"Editor's notes from the cook's family: {notes}\n" if notes else "")
+                                   + f"Main cook's voice pitch: {round(ref_f0) if ref_f0 else 'unknown'} Hz\n"
+                                   "LINES (id|time|loudness|voice pitch: 'same' = the cook's voice|text):\n" + "\n".join(chunk))
+            except Exception:  # noqa: BLE001
+                res = None
+            if res is not None:
+                out["llmUsed"] = True
+            for d in (res or {}).get("drop") or []:
+                try:
+                    k = int(d.get("id"))
+                except Exception:  # noqa: BLE001
+                    continue
+                if 0 <= k < n and k not in why:
+                    drops[k] = str(d.get("why") or "not the main cook")[:60]
+                    kinds[k] = str(d.get("kind") or "background").lower()
+        # guard: other-voice decisions covering almost half the lines mean the model misunderstood - keep clear cases only
+        voice_ids = [k for k in drops if kinds.get(k) in OTHER_VOICE]
+        if len(voice_ids) > 0.45 * n:
+            for k in voice_ids:
+                if rel[k] is None or rel[k] >= -8:
+                    drops.pop(k, None)
+        why.update(drops)
+        kind_of.update(kinds)
+    else:
+        for i in range(n):
+            if i not in why and rel[i] is not None and rel[i] < -15 and len(str(segments[i].get("text", "")).split()) <= 6:
+                why[i] = "far from the mic (quiet)"
+                kind_of[i] = "background"
+
+    keep, dropped, mute = [], [], []
+    for i, sg in enumerate(segments):
+        if i in why:
+            a, b = _span(sg)
+            kd = kind_of.get(i, "noise")
+            # other people's voices are muted in the cut; the cook's own unclear / off-topic lines are only left out of
+            # the story and the captions (muting them would cut her voice out of the shot)
+            muted = kd in OTHER_VOICE
+            dropped.append({"start": round(a, 2), "end": round(b, 2), "text": str(sg.get("text", ""))[:120], "why": why[i],
+                            "kind": kd, "muted": muted, "relDb": rel[i]})
+            if muted:
+                mute.append((max(0.0, a - 0.08), b + 0.12))
+        else:
+            keep.append(sg)
+    out.update({"keep": keep, "dropped": dropped, "muteRanges": mute})
+    return out
+
+
+def mute_ranges_for(clip_ranges: list, start: float, end: float) -> list:
+    """Clip-relative [(a,b)] of muted background speech inside [start, end]."""
+    out = []
+    for a, b in clip_ranges or []:
+        if b <= start or a >= end:
+            continue
+        out.append((round(max(0.0, a - start), 3), round(min(end, b) - start, 3)))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------
+# 4. Multi-clip project: one dish, skip mic tests / setup takes
+# ------------------------------------------------------------------------------------------------
+def plan_project(clips: list, title: str, llm_fn, notes: str = "") -> dict:
+    """
+    clips: [{"i", "name", "dur", "text", "hasSpeech", "sheet" (b64 jpeg or None)}]
+    Returns {"dish", "background", "skip": {i: why}, "source"}.
+    """
+    out = {"dish": "", "background": "", "skip": {}, "order": [], "closing": [], "source": "none"}
+    if llm_fn is None or not clips:
+        return out
+    lines = []
+    for c in clips:
+        lines.append(f"CLIP {c['i']} ({c['name']}, {c['dur']:.0f}s, image {c['i']}): "
+                     + (c["text"][:1400] if c.get("hasSpeech") else "[no speech]"))
+    images = [c["sheet"] for c in clips if c.get("sheet")]
+    system = (
+        "Several raw clips (in recording order) were filmed for ONE home cooking video. Frame strips of the clips are "
+        "attached in the same order. Decide:\n"
+        "1. dish: the ONE dish being made across the clips, in the name Indian home cooks use (e.g. 'Gajar ka Halwa'). "
+        "Speech may be Hindi/Hinglish and partly garbled by speech recognition - read through it.\n"
+        "2. background: one plain sentence (max 14 words) telling a viewer what is being made and what goes into it, "
+        "only from what the clips show or say.\n"
+        "3. skip: clips that contain NO part of the cooking at all - only a mic / camera test ('hello hello', 'one two "
+        "three', 'am I audible'), an accidental recording, or setup with nothing cooking on screen. Never skip a clip "
+        "that shows any cooking step, ingredient or the finished dish, and never skip one where the cook introduces the "
+        "dish, lists ingredients or quantities, or talks about the dish (that is the intro). When unsure, keep it.\n"
+        "4. order: ALL clip numbers in the order things happened in the kitchen (file names can be out of order): "
+        "intro / ingredients first, then preparation, cooking, and the finished dish last.\n"
+        "5. closing: clips recorded AFTER the dish was ready in which the cook talks about the finished dish (taste, when it "
+        "is made - winter, weddings, festivals - memories). They play after the finished-dish shot as the ending.\n"
+        "Return ONLY JSON: {\"dish\":\"...\",\"background\":\"...\",\"skip\":[{\"clip\":0,\"why\":\"...\"}],"
+        "\"order\":[0,1,2],\"closing\":[2]}"
+    )
+    try:
+        res, src = llm_fn(system, f"Title given by the user: {title or '-'}\n" + (f"Editor's notes: {notes}\n" if notes else "")
+                          + "\n" + "\n\n".join(lines), inline_images=images or None)
+    except TypeError:
+        res, src = llm_fn(system, f"Title given by the user: {title or '-'}\n\n" + "\n\n".join(lines))
+    except Exception as e:  # noqa: BLE001
+        res, src = None, f"error: {str(e)[:80]}"
+    if not res:
+        out["source"] = str(src)
+        return out
+    out["source"] = str(src)
+    out["dish"] = str(res.get("dish") or "").strip()[:60]
+    out["background"] = str(res.get("background") or "").strip()[:120]
+    ids = {c["i"] for c in clips}
+    for s in res.get("skip") or []:
+        try:
+            k = int(s.get("clip"))
+        except Exception:  # noqa: BLE001
+            continue
+        if k in ids:
+            out["skip"][k] = str(s.get("why") or "not part of the cooking")[:80]
+    order = []
+    for k in res.get("order") or []:
+        try:
+            k = int(k)
+        except Exception:  # noqa: BLE001
+            continue
+        if k in ids and k not in order:
+            order.append(k)
+    out["order"] = order + [c["i"] for c in clips if c["i"] not in order]
+    closing = []
+    for k in res.get("closing") or []:
+        try:
+            k = int(k)
+        except Exception:  # noqa: BLE001
+            continue
+        if k in ids:
+            closing.append(k)
+    out["closing"] = closing[:2] if len(closing) < len(clips) else []
+    for k in out["closing"]:
+        out["skip"].pop(k, None)  # the closing talk is wanted, never skipped
+    # never skip everything, and never skip long takes (a long take always holds some cooking)
+    long_ids = {c["i"] for c in clips if c["dur"] >= 60}
+    out["skip"] = {k: v for k, v in out["skip"].items() if k not in long_ids}
+    if len(out["skip"]) >= len(clips):
+        out["skip"] = {}
+    return out
+
+
+# ------------------------------------------------------------------------------------------------
+# 5. Caption proofreading (word for word, so timings stay exact)
+# ------------------------------------------------------------------------------------------------
+def proofread_segments(segments: list, dish: str, llm_fn, notes: str = "") -> dict:
+    """In place: fixes clearly misheard words in the cook's lines using the cooking context. Returns a report."""
+    rep = {"lines": len(segments or []), "fixedLines": 0, "examples": [], "unclearRanges": []}
+    if llm_fn is None or not segments:
+        return rep
+    system = (
+        f"These are speech-recognition captions (Roman Hinglish / English) of a home cook making {dish or 'a dish'}. "
+        "Fix ONLY words that were clearly misheard, using the cooking context and the neighbouring lines: e.g. "
+        "'chheodne ke liye dhokhe' -> 'chheelne ke liye dho ke', 'gaijar' -> 'gajar', 'kaddukash' -> 'kaddukas', "
+        "'ilaychi', 'kishmish', 'badaam', 'dheemi aanch'. Keep the cook's own words, grammar and style - do not "
+        "translate, paraphrase, shorten or add. Each output line must have EXACTLY as many items as its input line; use "
+        "\"\" for a word that is pure noise. If a line is already fine, return it unchanged.\n"
+        "Add \"unclear\": true ONLY to a line a Hindi speaker could not understand at all - mostly invented / "
+        "non-existent words (garbled recognition). Its caption will be hidden (the audio stays). Short, simple or slightly "
+        "wrong lines ('log par poora pakana chahiye', 'aai se', 'tawa khaala') are NOT unclear: fix them or keep them. "
+        "When in doubt, it is not unclear.\n"
+        "Return ONLY JSON: {\"lines\":[{\"i\":0,\"w\":[\"...\"],\"unclear\":false}]}"
+    )
+    for b in range(0, len(segments), 40):
+        batch = list(range(b, min(len(segments), b + 40)))
+        payload = {"lines": [{"i": i, "w": _seg_words(segments[i])} for i in batch]}
+        try:
+            res, _src = llm_fn(system, (f"Editor's notes: {notes}\n" if notes else "") + json.dumps(payload, ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            res = None
+        for ln in (res or {}).get("lines") or []:
+            try:
+                i = int(ln.get("i"))
+            except Exception:  # noqa: BLE001
+                continue
+            if i not in batch:
+                continue
+            sg = segments[i]
+            if ln.get("unclear") is True:
+                sg["unclear"] = True
+                rep["unclearRanges"].append((float(sg.get("start", 0.0)), float(sg.get("end", 0.0)), str(sg.get("text", ""))[:60]))
+                continue
+            ws = sg.get("words") or []
+            new = [str(x).strip() for x in (ln.get("w") or [])]
+            if not ws or len(new) != len(ws):
+                continue
+            if [str(w.get("word", "")).strip() for w in ws] == new:
+                continue
+            before = sg.get("text", "")
+            keep = []
+            for w, nw in zip(ws, new):
+                if nw:
+                    w["word"] = nw
+                    keep.append(w)
+            if not keep:
+                continue
+            sg["words"] = keep
+            sg["text"] = " ".join(w["word"] for w in keep)
+            rep["fixedLines"] += 1
+            if len(rep["examples"]) < 12:
+                rep["examples"].append({"from": before[:90], "to": sg["text"][:90]})
+    return rep
