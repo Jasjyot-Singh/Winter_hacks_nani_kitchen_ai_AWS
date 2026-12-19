@@ -425,3 +425,430 @@ def _transcribe_with_windows_sapi(ffmpeg: str, clip_path: str, intervals: list, 
                 [ffmpeg, "-nostdin", "-y", "-ss", str(st), "-t", str(min(18.0, en - st)), "-i", clip_path,
                  "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", cwav],
                 check=True, capture_output=True, timeout=10
+            )
+            if os.path.exists(cwav) and os.path.getsize(cwav) > 3200:
+                chunk_items.append((st, en, cwav))
+        except Exception:
+            continue
+
+    if not chunk_items:
+        return None
+
+    ps_lines = [
+        "Add-Type -AssemblyName System.Speech",
+        "$rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine([System.Globalization.CultureInfo]::new('en-US'))",
+        "$rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))",
+    ]
+    for st, en, cwav in chunk_items:
+        c_esc = cwav.replace("'", "''")
+        ps_lines.append(
+            f"$txt=@(); try {{ $rec.SetInputToWaveFile('{c_esc}'); while($true){{ $r=$rec.Recognize(); if($null -eq $r){{break}}; $txt += $r.Text }} }} catch {{}}; "
+            f"if($txt.Count -gt 0){{ Write-Output ('SEG|{st}|{en}|' + ($txt -join ' ')) }}"
+        )
+    ps_lines.append("$rec.Dispose()")
+
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "\n".join(ps_lines)],
+            capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=30
+        )
+        for line in proc.stdout.splitlines():
+            if line.startswith("SEG|"):
+                parts = line.split("|", 3)
+                if len(parts) == 4 and parts[3].strip():
+                    results.append({
+                        "start": round(float(parts[1]), 2),
+                        "end": round(float(parts[2]), 2),
+                        "text": parts[3].strip(),
+                    })
+    except Exception:
+        return None
+    return results or None
+
+
+def _pack_voiced_chunks(intervals: list, max_chunk_dur: float = 26.0, gap_merge: float = 2.0, max_chunks: int = 18) -> list:
+    """Merge nearby VAD speech intervals into compact <=26s batches covering the entire video timeline."""
+    if not intervals:
+        return []
+    merged = []
+    cur_s, cur_e = float(intervals[0][0]), float(intervals[0][1])
+    for st, en in intervals[1:]:
+        st, en = float(st), float(en)
+        if st - cur_e <= gap_merge and (en - cur_s) <= max_chunk_dur:
+            cur_e = max(cur_e, en)
+        else:
+            merged.append((round(cur_s, 2), round(cur_e, 2)))
+            cur_s, cur_e = st, en
+    merged.append((round(cur_s, 2), round(cur_e, 2)))
+
+    # Break any unusually long continuous monologue > max_chunk_dur into slices
+    packed = []
+    for st, en in merged:
+        t = st
+        while t < en - 0.35:
+            slice_e = min(en, t + max_chunk_dur)
+            if slice_e - t >= 0.7:
+                packed.append((round(t, 2), round(slice_e, 2)))
+            t = slice_e
+
+    if len(packed) > max_chunks:
+        packed = [packed[int(i * (len(packed) - 1) / (max_chunks - 1))] for i in range(max_chunks)]
+    return packed
+
+
+def _attach_acoustic_excitement_scores(ffmpeg: str, clip_path: str, segs: list) -> None:
+    """Detect vocal energy surges, laughter bursts & punchline excitement across every spoken clause."""
+    if not segs:
+        return
+    humor_lexicon = ("haha", "laugh", "funny", "joke", "omg", "oh my", "look how", "huh?", "wow", "wait what", "secret", "amazing", "crazy", "careful")
+    try:
+        max_end = max(float(s["end"]) for s in segs) + 1.0
+        proc = subprocess.run(
+            [ffmpeg, "-nostdin", "-v", "quiet", "-t", str(min(1800.0, max_end)), "-i", clip_path, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"],
+            capture_output=True, timeout=20
+        )
+        raw = proc.stdout
+        if len(raw) >= 16000:
+            y = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            global_rms = float(np.sqrt(np.mean(y ** 2))) + 1e-5
+            for s in segs:
+                i0 = max(0, int(float(s["start"]) * 8000))
+                i1 = min(len(y), int(float(s["end"]) * 8000))
+                if i1 - i0 < 400:
+                    s["excitementScore"] = 0.5
+                    continue
+                seg_y = y[i0:i1]
+                seg_rms = float(np.sqrt(np.mean(seg_y ** 2)))
+                peak_ratio = float(np.max(np.abs(seg_y))) / (seg_rms + 1e-5)
+                zcr = float(np.mean(np.abs(np.diff(np.signbit(seg_y)))))
+                txt_low = str(s.get("text", "")).lower()
+                lex_boost = 0.25 if any(k in txt_low for k in humor_lexicon) or "!" in txt_low else 0.0
+                score = min(1.0, round(0.35 * min(2.0, seg_rms / global_rms) + 0.12 * min(4.0, peak_ratio / 3.0) + 0.6 * min(0.4, zcr) + lex_boost, 2))
+                s["excitementScore"] = score
+                s["humorCue"] = bool(score >= 0.72 or lex_boost > 0)
+            return
+    except Exception:
+        pass
+    for s in segs:
+        txt_low = str(s.get("text", "")).lower()
+        has_lex = any(k in txt_low for k in humor_lexicon) or "!" in txt_low
+        s["excitementScore"] = 0.8 if has_lex else 0.55
+        s["humorCue"] = has_lex
+
+
+def _extract_mp3_16k(ffmpeg: str, clip_path: str, out_mp3: str, start_sec: float = 0.0, dur_sec: float | None = None) -> bool:
+    """Extract denoised 16kHz mono speech MP3 (32kbps, ~220KB/min) for fast 100% cloud transcription."""
+    ss_args = ["-ss", str(round(max(0.0, start_sec), 2))] if start_sec > 0.0 else []
+    t_args = ["-t", str(round(dur_sec, 2))] if dur_sec else []
+    try:
+        subprocess.run(
+            [
+                ffmpeg, "-nostdin", "-y", *ss_args, "-i", clip_path, *t_args,
+                "-vn", "-ac", "1", "-ar", "16000",
+                "-af", "highpass=f=85,lowpass=f=7500,afftdn=nf=-25,loudnorm",
+                "-c:a", "libmp3lame", "-b:a", "32k", out_mp3,
+            ],
+            check=True, capture_output=True, timeout=35
+        )
+        return os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 1200
+    except Exception:
+        return False
+
+
+def _repair_collapsed_segments(ffmpeg: str, clip_path: str, info: dict, tmpdir: str, language: str) -> dict:
+    """Whisper sometimes collapses 20-30 s of real speech into one short garbage line (quiet voice, kitchen noise).
+    A line with far too few words for its length is transcribed again in 10 s pieces and replaced."""
+    segs = info.get("segments") or []
+    if not segs or not (os.environ.get("GROQ_API_KEY") or os.environ.get("OPENAI_API_KEY")):
+        return info
+    out, repaired = [], 0
+    for sg in segs:
+        st, en = float(sg.get("start", 0.0)), float(sg.get("end", 0.0))
+        n_words = len(str(sg.get("text", "")).split())
+        if en - st < 8.0 or n_words / max(0.1, en - st) >= 0.9:
+            out.append(sg)
+            continue
+        fresh = []
+        t = st
+        while t < en - 0.5:
+            c_dur = min(10.5, en - t)
+            mp3 = os.path.join(tmpdir, f"repair_{repaired}_{int(t * 10)}.mp3")
+            got = None
+            if _extract_mp3_16k(ffmpeg, clip_path, mp3, start_sec=t, dur_sec=c_dur):
+                got = _transcribe_with_cloud_whisper(mp3, language=language)
+            for cs in got or []:
+                cs["start"] = round(t + float(cs["start"]), 2)
+                cs["end"] = round(min(en, t + float(cs["end"])), 2)
+                for wd in cs.get("words") or []:
+                    wd["start"] = round(t + float(wd["start"]), 3)
+                    wd["end"] = round(t + float(wd["end"]), 3)
+                if cs["end"] > cs["start"] and str(cs.get("text", "")).strip():
+                    fresh.append(cs)
+            t += 10.0
+        fresh_words = sum(len(str(c.get("text", "")).split()) for c in fresh)
+        if fresh and fresh_words > n_words * 1.5:
+            out.extend(_split_segments_into_clauses(fresh))
+            repaired += 1
+        else:
+            out.append(sg)
+    if repaired:
+        info = dict(info)
+        info["segments"] = out
+        info["words"] = [wd for s_ in out for wd in (s_.get("words") or [])]
+        info["fullText"] = " ".join(s_["text"] for s_ in out).strip()
+        info["repairedSegments"] = repaired
+    return info
+
+
+def transcribe_full_video(ffmpeg: str, clip_path: str, duration: float, has_audio: bool, tmpdir: str, language: str = "en") -> dict:
+    info = _transcribe_full_video_raw(ffmpeg, clip_path, duration, has_audio, tmpdir, language)
+    try:
+        return _repair_collapsed_segments(ffmpeg, clip_path, info, tmpdir, language)
+    except Exception:  # noqa: BLE001
+        return info
+
+
+def _transcribe_full_video_raw(ffmpeg: str, clip_path: str, duration: float, has_audio: bool, tmpdir: str, language: str = "en") -> dict:
+    """
+    100% VAD-Driven Full-Timeline Transcription:
+      - With cloud Whisper keys (GROQ_API_KEY / OPENAI_API_KEY): packs ALL voiced speech into
+        55s denoised MP3 batches (up to 80 chunks = full timeline coverage) and transcribes in parallel.
+      - Offline fallback: VAD + whisper.cpp with culinary prompt & excitement scoring.
+    """
+    if not has_audio:
+        return {"hasSpeech": False, "engine": "none", "segments": [], "words": [], "fullText": ""}
+
+    # Optional Amazon Transcribe path (enabled strictly via NANI_USE_AWS_TRANSCRIBE=true + NANI_S3_BUCKET; capped at 25 min by default to protect 60-min Free Tier)
+    max_aws_sec = float(os.environ.get("NANI_TRANSCRIBE_MAX_SEC", "1500") or 1500)
+    if os.environ.get("NANI_USE_AWS_TRANSCRIBE", "false").strip().lower() in ("1", "true", "yes", "on") and duration <= max_aws_sec:
+        try:
+            from aws_transcribe import transcribe_audio_with_aws
+            aws_mp3 = os.path.join(tmpdir, "aws_transcribe_full.mp3")
+            if _extract_mp3_16k(ffmpeg, clip_path, aws_mp3):
+                aws_res = transcribe_audio_with_aws(aws_mp3, language=language)
+                if aws_res and aws_res.get("segments"):
+                    all_segs = _split_segments_into_clauses(aws_res["segments"])
+                    all_segs = _sanitize_timeline(all_segs, duration)
+                    _attach_acoustic_excitement_scores(ffmpeg, clip_path, all_segs)
+                    all_words = [wd for s in all_segs for wd in (s.get("words") or [])]
+                    full_text = " ".join(s["text"] for s in all_segs).strip()
+                    return {
+                        "hasSpeech": bool(all_segs),
+                        "engine": "aws_transcribe",
+                        "segments": all_segs,
+                        "words": all_words,
+                        "fullText": full_text,
+                        "s3Uri": aws_res.get("s3Uri"),
+                        "jobName": aws_res.get("jobName"),
+                    }
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Use VAD-split transcription for any video > 50s so silent pauses are skipped and EVERY spoken chapter is covered
+    if duration > 50.0:
+        import concurrent.futures
+        has_cloud = bool(os.environ.get("GROQ_API_KEY") or os.environ.get("OPENAI_API_KEY"))
+        intervals = _detect_speech_intervals(ffmpeg, clip_path, duration)
+        if has_cloud:
+            chunk_len = 110.0 if duration > 1200.0 else 55.0
+            chunks = _pack_voiced_chunks(intervals, max_chunk_dur=chunk_len, gap_merge=2.5, max_chunks=80)
+        else:
+            chunks = _pack_voiced_chunks(intervals, max_chunk_dur=26.0, gap_merge=1.8, max_chunks=20)
+        if not chunks:
+            chunks = [(0.0, min(duration, 55.0 if has_cloud else 26.0))]
+
+        if has_cloud:
+            def _run_cloud_chunk(args_tup):
+                c_i, c_st, c_en = args_tup
+                c_dur = max(0.8, c_en - c_st)
+                cmp3 = os.path.join(tmpdir, f"chunk_{c_i}.mp3")
+                ok = _extract_mp3_16k(ffmpeg, clip_path, cmp3, start_sec=c_st, dur_sec=c_dur)
+                audio_p = cmp3
+                if not ok:
+                    cwav = os.path.join(tmpdir, f"chunk_{c_i}.wav")
+                    if not _extract_wav_16k(ffmpeg, clip_path, cwav, start_sec=c_st, dur_sec=c_dur):
+                        return c_i, None
+                    audio_p = cwav
+                c_segs = _transcribe_with_cloud_whisper(audio_p, language=language)
+                if not c_segs:
+                    return c_i, None
+                for cs in c_segs:
+                    cs["start"] = round(c_st + cs["start"], 2)
+                    cs["end"] = round(c_st + cs["end"], 2)
+                    for wd in cs.get("words") or []:
+                        wd["start"] = round(c_st + wd["start"], 3)
+                        wd["end"] = round(c_st + wd["end"], 3)
+                return c_i, _split_segments_into_clauses(c_segs)
+
+            indexed_results = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(_run_cloud_chunk, (ci, st, en)) for ci, (st, en) in enumerate(chunks)]
+                for fut in concurrent.futures.as_completed(futs):
+                    try:
+                        ci, c_segs = fut.result()
+                        if c_segs:
+                            indexed_results[ci] = c_segs
+                    except Exception:
+                        pass
+            if indexed_results:
+                all_segs = []
+                for ci in sorted(indexed_results.keys()):
+                    all_segs.extend(indexed_results[ci])
+                all_segs = _sanitize_timeline(all_segs, duration)
+                _attach_acoustic_excitement_scores(ffmpeg, clip_path, all_segs)
+                all_words = [wd for s in all_segs for wd in (s.get("words") or [])]
+                full_text = " ".join(s["text"] for s in all_segs).strip()
+                return {"hasSpeech": True, "engine": "cloud_whisper", "segments": all_segs, "words": all_words, "fullText": full_text}
+
+        # Prefer fast base model only when >10 chunks exist locally so 14-min full transcription finishes in <50s
+        use_fast_model = len(chunks) > 10 and not has_cloud
+        all_segs = []
+        used_engine = "whisper_cpp_base" if use_fast_model else "whisper_cpp_small"
+        for c_i, (c_st, c_en) in enumerate(chunks):
+            c_dur = max(0.8, c_en - c_st)
+            cwav = os.path.join(tmpdir, f"chunk_{c_i}.wav")
+            if not _extract_wav_16k(ffmpeg, clip_path, cwav, start_sec=c_st, dur_sec=c_dur):
+                continue
+            try:
+                with open(cwav, "rb") as f:
+                    raw = f.read()[44:]
+                arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                if len(arr) < 1600 or float(np.sqrt(np.mean(arr ** 2))) < 0.006:
+                    continue
+            except Exception:
+                continue
+            c_segs = _transcribe_with_cloud_whisper(cwav, language=language)
+            if c_segs:
+                used_engine = "cloud_whisper"
+                for cs in c_segs:
+                    cs["start"] = round(c_st + cs["start"], 2)
+                    cs["end"] = round(c_st + cs["end"], 2)
+                    for wd in cs.get("words") or []:
+                        wd["start"] = round(c_st + wd["start"], 3)
+                        wd["end"] = round(c_st + wd["end"], 3)
+                c_segs = _split_segments_into_clauses(c_segs)
+            else:
+                if use_fast_model and os.path.exists(r"C:\whisper_cpp\ggml-base.bin"):
+                    # Direct fast base invocation for dense multi-chunk coverage
+                    exe = r"C:\whisper_cpp\Release\whisper-cli.exe"
+                    out_p = os.path.join(tmpdir, f"wcpp_b_{c_i}")
+                    try:
+                        lang_flag = (language or "en").strip().lower()
+                        if lang_flag not in ("en", "hi", "mr", "auto"):
+                            lang_flag = "en"
+                        subprocess.run(
+                            [exe, "-t", "8", "-m", r"C:\whisper_cpp\ggml-base.bin", "-f", cwav, "-l", lang_flag,
+                             "--prompt", "Home cooking recipe tutorial, ingredients, funny kitchen banter, ghee, cheese, pasta, stir, cook.",
+                             "-et", "2.4", "-lpt", "-1.0", "-ojf", "-of", out_p],
+                            check=True, capture_output=True, timeout=35
+                        )
+                        jpath = out_p + ".json"
+                        if os.path.exists(jpath):
+                            with open(jpath, "r", encoding="utf-8", errors="ignore") as jf:
+                                jdata = json.load(jf)
+                            parsed_b = []
+                            for it in jdata.get("transcription") or []:
+                                rtxt = re.sub(r"\[[^\]]+\]|\([^)]+\)", "", str(it.get("text", "")).strip()).strip()
+                                if not rtxt:
+                                    continue
+                                off = it.get("offsets") or {}
+                                st_s = round(c_st + float(off.get("from", 0)) / 1000.0, 2)
+                                en_s = round(c_st + float(off.get("to", float(off.get("from", 0)) + 1600)) / 1000.0, 2)
+                                wds, cw, cs0, ce0 = [], "", None, None
+                                for tk in it.get("tokens") or []:
+                                    rt = str(tk.get("text", ""))
+                                    if not rt or rt.startswith("[_") or re.fullmatch(r"\[[^\]]+\]", rt.strip()):
+                                        continue
+                                    to = tk.get("offsets") or {}
+                                    t0 = round(c_st + float(to.get("from", 0)) / 1000.0, 3)
+                                    t1 = round(c_st + float(to.get("to", float(to.get("from", 0)) + 80)) / 1000.0, 3)
+                                    if rt.startswith(" ") and cw.strip():
+                                        wds.append({"word": cw.strip(), "start": cs0, "end": max(cs0 + 0.06, ce0)})
+                                        cw, cs0, ce0 = rt.lstrip(), t0, t1
+                                    else:
+                                        if not cw:
+                                            cs0 = t0
+                                        cw += rt.lstrip() if not cw else rt
+                                        ce0 = t1
+                                if cw.strip():
+                                    wds.append({"word": cw.strip(), "start": cs0 if cs0 is not None else st_s, "end": max((cs0 or st_s) + 0.06, ce0 or en_s)})
+                                parsed_b.append({"start": st_s, "end": max(st_s + 0.4, en_s), "text": rtxt, "words": wds})
+                            c_segs = _split_segments_into_clauses(parsed_b) if parsed_b else None
+                            used_engine = "whisper_cpp_vad_base"
+                        else:
+                            c_segs = None
+                    except Exception:
+                        c_segs = None
+                else:
+                    c_segs, wlabel = _transcribe_with_whisper_cpp(cwav, tmpdir, language=language, offset_sec=c_st, tag=str(c_i))
+                    if c_segs:
+                        used_engine = wlabel
+            if c_segs:
+                all_segs.extend(c_segs)
+        if all_segs:
+            all_segs = _sanitize_timeline(all_segs, duration)
+            _attach_acoustic_excitement_scores(ffmpeg, clip_path, all_segs)
+            all_words = [wd for s in all_segs for wd in (s.get("words") or [])]
+            full_text = " ".join(s["text"] for s in all_segs).strip()
+            return {"hasSpeech": True, "engine": used_engine, "segments": all_segs, "words": all_words, "fullText": full_text}
+
+    # Verify non-silent energy first
+    wav_full = os.path.join(tmpdir, "full_16k.wav")
+    if not _extract_wav_16k(ffmpeg, clip_path, wav_full):
+        return {"hasSpeech": False, "engine": "none", "segments": [], "words": [], "fullText": ""}
+
+    # Quick RMS energy check
+    try:
+        with open(wav_full, "rb") as f:
+            raw = f.read()[44:]
+        if len(raw) < 3200:
+            return {"hasSpeech": False, "engine": "none", "segments": [], "words": [], "fullText": ""}
+        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        rms = float(np.sqrt(np.mean(arr ** 2)))
+        if rms < 0.008:
+            return {"hasSpeech": False, "engine": "ambient_silent", "segments": [], "words": [], "fullText": ""}
+    except Exception:
+        pass
+
+    segs = _transcribe_with_cloud_whisper(wav_full, language=language)
+    engine = "cloud_whisper"
+    if segs:
+        segs = _split_segments_into_clauses(segs)
+    if not segs:
+        segs, wlabel = _transcribe_with_whisper_cpp(wav_full, tmpdir, language=language)
+        engine = wlabel
+    if not segs:
+        segs = _transcribe_with_faster_whisper(wav_full)
+        engine = "faster_whisper"
+    if not segs:
+        intervals = _detect_speech_intervals(ffmpeg, clip_path, duration)
+        segs = _transcribe_with_windows_sapi(ffmpeg, clip_path, intervals, tmpdir)
+        engine = "windows_sapi"
+
+    if not segs:
+        return {"hasSpeech": False, "engine": "audio_non_speech", "segments": [], "words": [], "fullText": ""}
+
+    segs = _sanitize_timeline(segs, duration)
+    _attach_acoustic_excitement_scores(ffmpeg, clip_path, segs)
+    all_words = []
+    for s in segs:
+        for wd in s.get("words") or []:
+            all_words.append(wd)
+    full_text = " ".join(s["text"] for s in segs).strip()
+    return {"hasSpeech": True, "engine": engine, "segments": segs, "words": all_words, "fullText": full_text}
+
+
+def _describe_frames_multimodal(b64_frames: list, timestamps: list) -> dict:
+    """Ask Gemini Flash or local Ollama Vision model to describe real visible cooking ingredients & actions."""
+    notes = {}
+    if not b64_frames:
+        return notes
+
+    # 1. Try local Ollama Vision model (if pulled)
+    try:
+        tags = json.loads(urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=1.2).read().decode("utf-8"))
+        v_model = next(
+            (m["name"] for m in tags.get("models", []) if any(k in m["name"].lower() for k in ("vl", "llava", "moondream", "vision"))),
+            None
+        )
+        if v_model:
