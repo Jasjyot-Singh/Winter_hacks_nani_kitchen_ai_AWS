@@ -298,6 +298,59 @@ public class EditorController {
         return runMergeEditInternal(clipIds, customCaptions, prompt, config);
     }
 
+    // ---- Background edit jobs: a render can take longer than an HTTP request may stay open (e.g. on a small EC2 instance),
+    // so clients can start an edit here and poll for the result. /merge-edit and /ai-command keep working as before.
+    private static final Map<String, Map<String, Object>> EDIT_JOBS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @PostMapping("/jobs")
+    public ResponseEntity<Map<String, Object>> startEditJob(@RequestBody Map<String, Object> body) {
+        String kind = String.valueOf(body.getOrDefault("kind", "merge-edit"));
+        if (!kind.equals("merge-edit") && !kind.equals("ai-command")) {
+            return ResponseEntity.badRequest().body(Map.of("error", "kind must be merge-edit or ai-command"));
+        }
+        boolean busy = EDIT_JOBS.values().stream().anyMatch(j -> "RUNNING".equals(j.get("status")));
+        if (busy) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(Map.of("error", "Another AI video edit is rendering right now. Please try again when it finishes."));
+        }
+        String jobId = "job_" + System.currentTimeMillis();
+        Map<String, Object> job = new java.util.concurrent.ConcurrentHashMap<>();
+        job.put("jobId", jobId);
+        job.put("kind", kind);
+        job.put("status", "RUNNING");
+        job.put("startedAt", java.time.Instant.now().toString());
+        EDIT_JOBS.put(jobId, job);
+        // keep the map small: drop finished jobs older than the 20 most recent
+        if (EDIT_JOBS.size() > 20) {
+            EDIT_JOBS.values().stream().filter(j -> !"RUNNING".equals(j.get("status")))
+                    .map(j -> String.valueOf(j.get("jobId"))).sorted().limit(EDIT_JOBS.size() - 20).toList()
+                    .forEach(EDIT_JOBS::remove);
+        }
+        Thread t = new Thread(() -> {
+            try {
+                ResponseEntity<Map<String, Object>> r = kind.equals("ai-command") ? handleAiCommand(body) : mergeAndEdit(body);
+                job.put("httpStatus", r.getStatusCode().value());
+                job.put("result", r.getBody() == null ? Map.of() : r.getBody());
+                job.put("status", r.getStatusCode().is2xxSuccessful() ? "DONE" : "FAILED");
+            } catch (Exception e) {
+                job.put("httpStatus", 500);
+                job.put("result", Map.of("error", "Video edit failed: " + e.getMessage()));
+                job.put("status", "FAILED");
+            }
+            job.put("finishedAt", java.time.Instant.now().toString());
+        }, "edit-" + jobId);
+        t.setDaemon(true);
+        t.start();
+        return ResponseEntity.accepted().body(Map.of("jobId", jobId, "status", "RUNNING"));
+    }
+
+    @GetMapping("/jobs/{jobId}")
+    public ResponseEntity<Map<String, Object>> getEditJob(@PathVariable String jobId) {
+        Map<String, Object> job = EDIT_JOBS.get(jobId);
+        if (job == null) return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Unknown job " + jobId));
+        return ResponseEntity.ok(job);
+    }
+
     @GetMapping("/ai-history")
     public ResponseEntity<List<Map<String, String>>> getEditorHistory() {
         return ResponseEntity.ok(store.editorChatHistory);

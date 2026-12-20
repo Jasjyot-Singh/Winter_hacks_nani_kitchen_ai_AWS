@@ -1,7 +1,8 @@
 // Nani's Kitchen web client: talks to the real Spring Boot backend only (no mock / demo data).
-// Backend address: the "Server" setting in the record sheet (saved in this browser), else VITE_API_URL, else localhost.
-
-const DEFAULT_ORIGIN = clean(import.meta.env.VITE_API_URL || 'http://localhost:8080');
+// Backend address: the "Server" setting in the record sheet (saved in this browser), else VITE_API_URL, else the
+// live AWS EC2 backend (public HTTPS address, not a secret).
+const LIVE_BACKEND = 'https://52-66-245-210.sslip.io';
+const DEFAULT_ORIGIN = clean(import.meta.env.VITE_API_URL || LIVE_BACKEND);
 const STORE_KEY = 'nani_server_url';
 
 function clean(u) {
@@ -29,6 +30,40 @@ export let lastError = null;
 export function mediaUrl(url) {
   if (!url) return '';
   return url.replace(/^https?:\/\/(localhost|127\.0\.0\.1):8080/, apiOrigin());
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A render can outlast any HTTP request (25+ min on a small EC2 instance), so edits run as a background job on the
+// backend and are polled here. Falls back to the direct endpoint on a backend without /editor/jobs.
+async function runEditJob(kind, body) {
+  let start;
+  try {
+    start = await call('/editor/jobs', { method: 'POST', body: { ...body, kind }, timeoutMs: 30000 });
+  } catch (e) {
+    if (e.status === 404 || e.status === 405) return call(`/editor/${kind}`, { method: 'POST', body, timeoutMs: 1800000 });
+    throw e;
+  }
+  const deadline = Date.now() + 90 * 60 * 1000;
+  let misses = 0;
+  while (Date.now() < deadline) {
+    await sleep(5000);
+    let job;
+    try { job = await call(`/editor/jobs/${encodeURIComponent(start.jobId)}`, { timeoutMs: 15000 }); misses = 0; }
+    catch (e) {
+      if (e.status === 404) throw new Error('The server restarted and lost this edit. Please try again.');
+      if (++misses > 24) throw e;   // ~2 minutes of failed checks in a row
+      continue;
+    }
+    if (job.status === 'DONE') { lastError = null; return job.result; }
+    if (job.status === 'FAILED') {
+      lastError = (job.result && job.result.error) || 'Video edit failed';
+      const err = new Error(lastError); err.status = job.httpStatus; err.body = job.result;
+      throw err;
+    }
+  }
+  lastError = 'Timed out waiting for the edit to finish';
+  throw new Error(lastError);
 }
 
 async function call(path, { method = 'GET', body, form, timeoutMs = 8000 } = {}) {
@@ -222,9 +257,9 @@ export const api = {
     return parseClip(await call('/editor/clips/upload', { method: 'POST', form: fd, timeoutMs: 600000 }));
   }, null),
   mergeEditClips: (clipIds, config, customCaptions = [], prompt = '') => safe(async () =>
-    parseResult(await call('/editor/merge-edit', { method: 'POST', body: { ...configToJson(config), clipIds, customCaptions, prompt }, timeoutMs: 1200000 })), null),
+    parseResult(await runEditJob('merge-edit', { ...configToJson(config), clipIds, customCaptions, prompt })), null),
   editorAiCommand: (command, clipIds, currentConfig, customCaptions = []) => safe(async () => {
-    const o = await call('/editor/ai-command', { method: 'POST', body: { command, clipIds, customCaptions, currentConfig: configToJson(currentConfig) }, timeoutMs: 1200000 });
+    const o = await runEditJob('ai-command', { command, clipIds, customCaptions, currentConfig: configToJson(currentConfig) });
     return {
       reply: o.reply || 'Done, Nani!',
       appliedConfig: parseConfig(o.appliedConfig),

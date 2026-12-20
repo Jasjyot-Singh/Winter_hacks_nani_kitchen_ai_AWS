@@ -198,6 +198,9 @@ export default function EditorLab({ session: s, update, clips, onUploadGallery, 
             <div className="w-full flex flex-col items-center justify-center gap-3" style={{ height: 235 }}>
               <Spinner size={36} color={C.terracotta} stroke={4} />
               <span style={{ color: '#fff', fontWeight: 600 }}>AI editing clips, captions & music...</span>
+              <span className="text-center" style={{ color: '#CBD5E1', fontSize: 12, padding: '0 16px' }}>
+                A full edit can take 10–30 minutes on the cloud server. Keep this tab open; the reel appears here when it is ready.
+              </span>
             </div>
           ) : activeVideoUrl ? (
             <div style={{ ...boxStyle, borderRadius: 16, overflow: 'hidden', background: '#000' }}>
